@@ -18,7 +18,7 @@ The project is tuned for predictable behavior and explicit contracts under concu
 
 | Your task | Start with |
 | --- | --- |
-| A flow needs cancellation | `make_runner` and the normal awaitable contracts; cancellation is cooperative, not synchronous callback preemption. |
+| A flow needs cancellation | Use `make_runner` with a shared blueprint, or `make_runner_view` to borrow one. Both provide cooperative cancellation through a `flow_controller`. |
 | Repeated normal runners spend time allocating controllers | Opt into [pooled controller storage](docs/controller_pool.md) with `make_runner(std::allocator_arg, pooled_controller_allocator<>{}, ...)`; external cancellation handles still own the controller until their last release. |
 | A synchronous calculation needs no cancellation | `make_fast_runner_view` for a borrowed blueprint, or `make_fast_runner` to own it. Fast runners omit the cancellation controller. |
 | An async flow needs no cancellation | Fast runners also support async steps. Choose ordinary or fast awaitables according to the backend's lifecycle guarantees; see the [fast async contracts](#fast-async-lane). |
@@ -60,7 +60,7 @@ permissions, see the [Portal + FF + lease replay example](https://github.com/Ota
 ## 🚀 Quick Start (CMake)
 
 ```bash
-cmake -S . -B build -DFLUX_FOUNDRY_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFLUX_FOUNDRY_BUILD_TESTS=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
@@ -449,23 +449,18 @@ sequenceDiagram
 
 ### `simple_executor`
 
-- `run()`:
-  - single-consumer only
-  - non-reentrant on the same thread
-- `try_shutdown()`:
-  - attempts `running -> shutdown`
-  - returns `true` when shutdown is already visible/succeeded
-- `dispatch()` after shutdown:
-  - treated as invalid usage (`assert` + `abort`)
+Use one consumer thread and keep calls to `run()` non-reentrant. Producers
+may dispatch before the consumer starts. `try_shutdown()` closes admission and
+returns `true` even if shutdown was already requested. It can be called before
+`run()`. The consumer drains all admitted tasks before returning. Dispatching
+after shutdown aborts the process.
 
 ### Flow runner
 
-- Strongly typed node IO (`result_t<T, E>`)
-- Explicit cancel path via `flow_controller`
-- Async node submit/cancel lifecycle managed through `awaitable_base`
-- A runner whose execution stays synchronous/inline may be invoked again after the call returns.
-- After an asynchronous handoff, start the next operation with a fresh runner. Both normal and fast runners expose `is_consumed()` and assert on reentry or reuse after handoff in debug builds. Defining `NDEBUG` compiles out the state, checks, and query. Use the same setting across translation units that share runner types.
-- Awaitables are conservatively treated as asynchronous. An awaitable that guarantees every successful `submit()` calls `resume()` before returning may declare `static constexpr bool completes_inline = true`; an `awaitable_base` type must also declare `static constexpr bool support_cancel = false`, because concurrent cancellation can resume on another thread. With those guarantees and an inline executor, the runner remains reusable.
+- **Lifetime.** A view borrows its blueprint. Keep the blueprint and anything its callbacks reference alive through the last continuation.
+- **Reuse.** A synchronous run can reuse the same runner after the call returns. After an asynchronous handoff, create a fresh runner for the next operation. A rejected submission delivered entirely inline leaves the runner reusable.
+- **Inline completion.** To opt in, an awaitable declares `static constexpr bool completes_inline = true` and calls `resume()` before every successful `submit()` returns. A normal runner also requires controller cancellation to be disabled for that awaitable (for an `awaitable_base` type, set `support_cancel = false`). With an inline dispatcher the runner remains reusable if the rest of the flow stays inline.
+- **Diagnostics.** Both runner types assert on reentry and reuse after handoff in debug builds. `is_consumed()` is a debug-only query. Defining `NDEBUG` removes that query, the state field, and its checks. Use the same setting across translation units that share runner types.
 
 ### Library-synthesized errors
 
@@ -474,8 +469,10 @@ submission and aggregation errors as `std::exception_ptr` to a `flow_error`.
 The exception derives from `std::logic_error` and preserves its historical
 `what()` text. Use `code()` to classify the error, `index()` for the failing
 aggregate branch, and `submit_code()` for the original nonzero submit status.
-The latter two accessors return zero when their detail is absent. Exceptions
-thrown during awaitable creation or by user callbacks retain their own types.
+The latter two accessors return zero when their detail is absent. With the
+default error channel, the awaitable factory and `then` capture exceptions as
+`std::exception_ptr`, preserving the original exception type. Callbacks passed
+directly to an awaitable delegate must return normally during `resume()`.
 
 A rejected submission can carry request state through an optional awaitable
 member `E make_submit_error(int submit_code) noexcept`. The runner invokes it
@@ -531,11 +528,22 @@ borrowed `constexpr` blueprint.
   - run subgraphs with `fast_runner`
   - fast path does not register `flow_controller` cancel handlers
   - intended as async fan-in convenience; for a purely synchronous fan-in hot path, direct composition is usually cheaper
-- Recommended combinations:
-  - max throughput: `fast_runner + fast awaitable/fast aggregator`
-  - full cancellation semantics: `flow_runner + awaitable_base/normal aggregator`
+
+Use a fast runner with a fast awaitable when the backend guarantees exactly
+one terminal completion. To cancel in-flight work through a controller, use a
+normal runner with an `awaitable_base` implementation that supports cancellation.
 
 ## 📊 Benchmark snapshots
+
+**Runner and executor hot paths.** Median time per operation in nanoseconds, before → after, with each benchmark pinned to one core.
+
+| Workload | Ryzen 7 3700X · GCC 16.2 | Raspberry Pi 4 · GCC 14.2 |
+| --- | ---: | ---: |
+| Normal runner, 20 synchronous transforms | 14.99 → 13.79 | 175.32 → 122.77 |
+| Fast runner, same chain | 11.65 → 11.01 | 35.20 → 36.01 |
+| Executor drain, per task in a prefilled queue of 1,024 | 7.00 → 5.68 | 65.31 → 49.37 |
+
+The runner comparison isolates the Release reuse checks. The drain comparison covers the full change from `322ed72` to `e70e30e`. [Method, raw samples, and reproduction steps](bench/optimization_pass/results/2026-11-20-runner-drain/README.md).
 
 The [2026-11-13 Asio / FF comparison](bench/horizontal_compare/results/2026-11-13/README.md)
 uses the same Asio backend for native callbacks, real `asio::awaitable` /
@@ -584,7 +592,7 @@ adapter probes, historical serial Asio results, and
 Command:
 
 ```bash
-cmake -S . -B build -DFLUX_FOUNDRY_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFLUX_FOUNDRY_BUILD_TESTS=ON
 cmake --build build --config Release --target flux_foundry_flow_state_stress
 ctest --test-dir build -C Release -R flow_state_stress --output-on-failure
 ```
