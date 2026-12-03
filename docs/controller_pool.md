@@ -24,7 +24,9 @@ reported when supported by the compiler; otherwise construction can produce
 an empty handle. Starting a cancellation-capable runner returns `false` if
 there is no blueprint or no controller (including lazy allocation failure
 without compiler exceptions). No receiver is invoked in that case. `true`
-means the run started, not that the flow succeeded.
+means the run started, not that the flow succeeded. Fast runners report the
+same admission status: they return `false` only if there is no blueprint, since
+they do not allocate a controller.
 
 `pooled_controller_allocator<Cache, Routes>` is an optional exact-layout policy
 for `lite_ptr<flow_controller, ..., pooled_controller_allocator<...>>`. It is

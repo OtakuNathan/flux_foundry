@@ -9,7 +9,7 @@
 
 using namespace flux_foundry;
 using output = result_t<int, lifecycle_test::error>;
-enum class completion { inline_now, worker_before_return, delayed, submit_failure };
+enum class completion { inline_now, worker_before_return, delayed, submit_failure, creation_failure };
 struct observation {
     completion mode;
     std::atomic<int> created{0}, destroyed{0}, submitted{0}, canceled{0};
@@ -25,7 +25,7 @@ struct controlled_awaitable final : awaitable_base<controlled_awaitable, int, li
     ~controlled_awaitable() { ++state->destroyed; }
     int submit() noexcept {
         ++state->submitted;
-        if (state->mode == completion::submit_failure) return -1;
+        if (state->mode == completion::submit_failure || state->mode == completion::creation_failure) return -1;
         if (state->mode == completion::inline_now) {
             resume(output(value_tag, 42));
         } else {
@@ -43,7 +43,7 @@ struct controlled_awaitable final : awaitable_base<controlled_awaitable, int, li
         }
         return 0;
     }
-    bool available() const noexcept { return true; }
+    bool available() const noexcept { return state->mode != completion::creation_failure; }
     void cancel() noexcept { ++state->canceled; }
 };
 struct receiver {
@@ -109,10 +109,11 @@ bool run_case(completion mode, bool cancel_first, bool pre_cancel, bool queued) 
             make_lite_ptr<decltype(bp)>(std::move(bp)), control, receiver{&state});
         ok = exercise(runner, state, control, cancel_first, pre_cancel);
     }
-    const bool error = pre_cancel || cancel_first || mode == completion::submit_failure;
+    const bool creation_failed = mode == completion::creation_failure;
+    const bool error = pre_cancel || cancel_first || creation_failed || mode == completion::submit_failure;
     ok = ok && state.delivered == 1 && state.errors == (error ? 1 : 0)
         && state.values == (error ? 0 : 1) && state.created == (pre_cancel ? 0 : 1)
-        && state.destroyed == state.created && state.submitted == (pre_cancel ? 0 : 1)
+        && state.destroyed == state.created && state.submitted == (pre_cancel || creation_failed ? 0 : 1)
         && state.canceled == (cancel_first && !pre_cancel ? 1 : 0);
     std::printf("[%s] lifecycle mode=%d cancel-first=%d pre-cancel=%d queued=%d\n",
         ok ? "OK" : "FAIL", static_cast<int>(mode), cancel_first, pre_cancel, queued);
@@ -122,7 +123,7 @@ int main() {
     bool ok = true;
     for (bool queued : {false, true}) {
         for (auto mode : {completion::inline_now, completion::worker_before_return,
-                          completion::delayed, completion::submit_failure}) {
+                          completion::delayed, completion::submit_failure, completion::creation_failure}) {
             ok = run_case(mode, false, false, queued) && ok;
         }
         ok = run_case(completion::delayed, true, false, queued) && ok;

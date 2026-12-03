@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -12,7 +14,48 @@ struct counted_node {
     ~counted_node() { ++*destroyed; }
 };
 
+namespace {
+bool check_shutdown = false;
+int shutdown_parent = 0, shutdown_child = 0, shutdown_protected = 0;
+
+void verify_shutdown() noexcept {
+    if (check_shutdown && (shutdown_parent != 1 || shutdown_child != 1 || shutdown_protected != 1)) {
+        std::fprintf(stderr, "Shutdown failed to drain nested orphan retirements: %d/%d/%d\n",
+                     shutdown_parent, shutdown_child, shutdown_protected);
+        std::_Exit(1);
+    }
+}
+
+void prepare_shutdown_orphans() {
+    // Use raw slots so the initial thread's TLS destructor cannot clear both
+    // hazards before the manager destructor takes its first snapshot.
+    auto& manager = flux_foundry::detail::hp_mgr::instance();
+    auto* parent = new counted_node{&shutdown_parent};
+    auto* child = new counted_node{&shutdown_child};
+    auto* protected_node = new counted_node{&shutdown_protected};
+    auto* protected_slot = &manager.slots[flux_foundry::MAX_SLOT - 1].ptr;
+    auto& parent_slot = manager.slots[flux_foundry::MAX_SLOT - 2].ptr;
+    protected_slot->store(protected_node, std::memory_order_seq_cst);
+    parent_slot.store(parent, std::memory_order_seq_cst);
+    std::thread worker([=] {
+        flux_foundry::hazard_ptr::retire(protected_node);
+        flux_foundry::hazard_ptr::retire(parent, [=](counted_node* p) noexcept {
+            flux_foundry::hazard_ptr::retire(child, [=](counted_node* q) noexcept {
+                protected_slot->store(nullptr, std::memory_order_seq_cst);
+                delete q;
+            });
+            delete p;
+        });
+    });
+    worker.join();
+    parent_slot.store(nullptr, std::memory_order_seq_cst);
+    check_shutdown = true;
+}
+} // namespace
+
 int main() {
+    // Register before the manager is initialized; check after its destructor.
+    if (std::atexit(verify_shutdown) != 0) return 1;
     constexpr std::size_t owner_capacity =
         flux_foundry::MAX_SLOT / flux_foundry::HP_PER_THREAD;
 
@@ -155,7 +198,7 @@ int main() {
         unexpected.fetch_add(1, std::memory_order_relaxed);
     }
 
-    return unexpected.load(std::memory_order_relaxed) == 0
-        ? 0
-        : 1;
+    if (unexpected.load(std::memory_order_relaxed) != 0) return 1;
+    prepare_shutdown_orphans();
+    return 0;
 }

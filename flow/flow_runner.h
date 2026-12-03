@@ -912,39 +912,42 @@ namespace flux_foundry {
         }
 #endif
 
-        void operator()(const I_t& param)
+        bool operator()(const I_t& param)
             noexcept(std::is_nothrow_copy_constructible<I_t>::value) {
             if (!bp()) {
-                return;
+                return false;
             }
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
 
             ipc<node_count - 1>::run(*this, I_t(param));
+            return true;
         }
 
-        void operator()(I_t&& param) noexcept {
+        bool operator()(I_t&& param) noexcept {
             if (!bp()) {
-                return;
+                return false;
             }
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
             ipc<node_count - 1>::run(*this, std::move(param));
+            return true;
         }
 
         template <typename ... Args,
             std::enable_if_t<std::is_constructible<I_t, in_place_index<0>, Args&& ...>::value>* = nullptr>
-        void operator()(Args&& ... params)
+        bool operator()(Args&& ... params)
             noexcept(std::is_nothrow_constructible<I_t, in_place_index<0>, Args&&...>::value) {
             if (!bp()) {
-                return;
+                return false;
             }
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
             ipc<node_count - 1>::run(*this, I_t(value_tag, std::forward<Args>(params)...));
+            return true;
         }
 
     private:

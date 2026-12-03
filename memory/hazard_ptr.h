@@ -81,16 +81,22 @@ public:
         tls_state().exited = true;
         // An orphan's deleter may in turn retire another object. Drain those
         // publications too, but do not spin on hazards that remain protected.
-        while (!sweep_and_reclaim_impl() && orphans.load(std::memory_order_acquire)) {}
+        while (sweep_and_reclaim_impl().reclaimed && orphans.load(std::memory_order_acquire)) {}
     }
 
     hazard_record slots[MAX_SLOT];
     std::atomic<retire_list*> orphans{nullptr};
 
-    bool sweep_and_reclaim_impl() noexcept {
+    struct sweep_result {
+        bool protected_remain;
+        bool reclaimed;
+    };
+
+    sweep_result sweep_and_reclaim_impl() noexcept {
         using std::swap;
         retire_list* orphans_ = this->orphans.exchange(nullptr, std::memory_order_acq_rel);
-        if (!orphans_) return false;
+        if (!orphans_) return {false, false};
+        bool reclaimed = false;
         const auto hazards = snapshot_hazards();
         retire_list **it = &orphans_, *p = *it;
         
@@ -103,6 +109,7 @@ public:
                     ++i;
                 } else {
                     record.p.second()(record.p.first());
+                    reclaimed = true;
                     swap(record, records[count - 1]);
                     --count;
                 }
@@ -123,7 +130,7 @@ public:
                 !this->orphans.compare_exchange_weak(*it, orphans_, std::memory_order_acq_rel, std::memory_order_acquire);
                 backoff.yield()) {}
         }
-        return orphans_;
+        return {orphans_ != nullptr, reclaimed};
     }
 
     struct hp_owner;
@@ -344,7 +351,7 @@ public:
             owner->sweep_and_reclaim();
         }
         auto& manager = instance();
-        const bool orphans_remain = manager.sweep_and_reclaim_impl();
+        const bool orphans_remain = manager.sweep_and_reclaim_impl().protected_remain;
         return orphans_remain || manager.orphans.load(std::memory_order_acquire) ||
             (owner && !owner->list->retired.empty());
     }

@@ -421,7 +421,7 @@ namespace flux_foundry {
         create(std::true_type, Args&& ... param) noexcept {
             try {
                 auto aw = new awaitable(std::forward<Args>(param)...);
-                if (!allow_throwing_ctor && !available(aw, 0)) {
+                if (!available(aw, 0)) {
                     aw->release();
                     return result_t<typename awaitable::access_delegate, node_error_t>(
                         error_tag, awaitable_creating_error<std::exception_ptr>::make());

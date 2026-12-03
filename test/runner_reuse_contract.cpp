@@ -194,6 +194,20 @@ void check(bool condition, const char* name, int& failures) {
     }
 }
 
+int test_fast_runner_admission() {
+    observation out;
+    auto bp = make_blueprint<int>() | end();
+    auto empty = make_fast_runner(lite_ptr<decltype(bp)>{}, receiver{&out});
+    auto ready = make_fast_runner_view(bp, receiver{&out});
+    const output_t copy(value_tag, 2);
+    int failures = 0;
+    check(!empty(1) && !empty(copy) && !empty(output_t(value_tag, 3)) && out.calls == 0,
+        "all fast runner overloads reject an empty blueprint without calling the receiver", failures);
+    check(ready(1) && ready(copy) && ready(output_t(value_tag, 3)) && out.calls == 3 && out.value == 3,
+        "all fast runner overloads report admission for a valid blueprint", failures);
+    return failures;
+}
+
 int test_synchronous_reuse() {
     observation normal_out;
     auto normal_bp = make_blueprint<int>()
@@ -401,6 +415,7 @@ int test_borrowed_async_lifetime() {
 
 int main() {
     int failures = 0;
+    failures += test_fast_runner_admission();
     failures += test_synchronous_reuse();
     failures += test_declared_inline_awaitable_reuse();
     failures += test_async_awaitable_consumes_runner();
