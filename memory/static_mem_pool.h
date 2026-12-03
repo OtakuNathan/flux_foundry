@@ -1,6 +1,7 @@
 #ifndef FLUX_FOUNDRY_STATIC_MEM_POOL_H
 #define FLUX_FOUNDRY_STATIC_MEM_POOL_H
 
+#include <cstdint>
 #include "../utility/static_stack.h"
 #include "../base/traits.h"
 
@@ -44,9 +45,9 @@ namespace flux_foundry {
         }
 
         ptrdiff_t calc_line(const void* ptr) noexcept {
-            auto base = reinterpret_cast<const uint8_t*>(buff);
-            auto cur = reinterpret_cast<const uint8_t*>(ptr);
-            if (cur < base  || cur >= base + sizeof(buff)) {
+            const auto base = reinterpret_cast<std::uintptr_t>(buff);
+            const auto cur = reinterpret_cast<std::uintptr_t>(ptr);
+            if (cur < base || cur - base >= sizeof(buff)) {
                 return -1;
             }
             return (cur - base) / line_width;

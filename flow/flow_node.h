@@ -311,7 +311,9 @@ namespace flux_foundry {
         template <typename F, typename I, typename O>
         struct const_result_handler_compatible<F, I, O, void_t<invoke_result_t<const F&, I&&>>>
             : std::integral_constant<bool, std::is_same<invoke_result_t<const F&, I&&>, O>::value &&
-                  (FLUX_FOUNDRY_HAS_EXCEPTIONS || is_nothrow_invocable_with<const F, I&&>::value)> {};
+                  ((FLUX_FOUNDRY_HAS_EXCEPTIONS &&
+                    std::is_constructible<O, in_place_index<1>, std::exception_ptr>::value) ||
+                   is_nothrow_invocable_with<const F&, I&&>::value)> {};
 
         struct then_step {
             template <typename O, typename F, typename I>
@@ -343,30 +345,45 @@ namespace flux_foundry {
             }
         };
 
+        struct end_step {
+            template <typename O, typename F, typename I>
+            static O run(F& f, I&& in) {
+                return f(std::move(in));
+            }
+        };
+
         template <typename Step, typename F, typename I, typename O>
         struct result_handler_wrapper {
             F f;
 
             template <typename Handler>
-            static O run(Handler& handler, I&& in) noexcept {
+            static O run(Handler& handler, I&& in, std::false_type) noexcept {
+                static_assert(is_nothrow_invocable_with<Handler&, I&&>::value,
+                    "A potentially throwing flow handler requires an error type constructible from std::exception_ptr.");
+                return Step::template run<O>(handler, std::move(in));
+            }
+
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+            template <typename Handler>
+            static O run(Handler& handler, I&& in, std::true_type) noexcept {
                 try {
-#endif
                     return Step::template run<O>(handler, std::move(in));
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
                 } catch (...) {
                     return O(error_tag, std::current_exception());
                 }
-#endif
             }
+            using captures_exception = std::is_constructible<O, in_place_index<1>, std::exception_ptr>;
+#else
+            using captures_exception = std::false_type;
+#endif
 
             O operator()(I&& in) noexcept {
-                return run(f, std::move(in));
+                return run(f, std::move(in), captures_exception{});
             }
 
             template <typename Q = F, std::enable_if_t<const_result_handler_compatible<Q, I, O>::value, int> = 0>
             O operator()(I&& in) const noexcept {
-                return run(f, std::move(in));
+                return run(f, std::move(in), captures_exception{});
             }
         };
 
@@ -434,6 +451,17 @@ namespace flux_foundry {
         }
 
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+        template <typename F, typename Exception, typename T, typename = void>
+        struct const_exception_handler_compatible : std::false_type {};
+
+        template <typename F, typename Exception, typename T>
+        struct const_exception_handler_compatible<F, Exception, T,
+                void_t<invoke_result_t<const F&, const Exception&>>>
+            : std::integral_constant<bool,
+                  std::is_same<std::decay_t<invoke_result_t<const F&, const Exception&>>, T>::value &&
+                  (FLUX_FOUNDRY_HAS_EXCEPTIONS ||
+                   is_nothrow_invocable_with<const F&, const Exception&>::value)> {};
+
         template <typename F, typename Exception, typename I, typename T>
         struct exception_handler_wrapper {
             using O = result_t<T, std::exception_ptr>;
@@ -445,8 +473,13 @@ namespace flux_foundry {
                     return on_error_step::forward_success<O>(std::move(in), std::is_void<typename I::value_type>{});
                 }
 
+                std::exception_ptr error = std::move(in).error();
+                if (!error) {
+                    // An empty error is still an error, but cannot be rethrown.
+                    return O(error_tag, std::move(error));
+                }
                 try {
-                    std::rethrow_exception(in.error());
+                    std::rethrow_exception(error);
                 } catch (const Exception& e) {
                     try {
                         return call<T, std::exception_ptr, Handler>(std::is_void<T>{}, std::false_type{}, handler, e);
@@ -455,7 +488,7 @@ namespace flux_foundry {
                     }
                 } catch (...) {
                     // Preserve the original exception_ptr when the handler does not match.
-                    return O(error_tag, in.error());
+                    return O(error_tag, std::move(error));
                 }
             }
 
@@ -464,7 +497,7 @@ namespace flux_foundry {
             }
 
             template <typename Q = F,
-                std::enable_if_t<const_result_handler_compatible<Q, const Exception&, T>::value, int> = 0>
+                std::enable_if_t<const_exception_handler_compatible<Q, Exception, T>::value, int> = 0>
             O operator()(I&& in) const noexcept {
                 return run(f, std::move(in));
             }
@@ -488,10 +521,9 @@ namespace flux_foundry {
                 "The callable F must take a class inherits std::exception.");
 
             using T = typename O::value_type;
-            using F_O = invoke_result_t<F, Exception>;
-            static_assert(std::is_convertible<T, F_O>::value, "The callable F in catch_exception must return a value "
-                                                              "which is convertible the last node's value type,"
-                                                              "namely typename result<T, E>::value_type");
+            using F_O = std::decay_t<invoke_result_t<F&, const Exception&>>;
+            static_assert(std::is_convertible<T, F_O>::value,
+                "The previous success value must be convertible to the catch_exception handler's result type.");
             using E = typename O::error_type;
             static_assert(std::is_convertible<E, std::exception_ptr>::value,
                 "catch_exception requires the error_type of the current blueprint "
@@ -561,6 +593,51 @@ namespace flux_foundry {
             return std::move(bp) | async_node<Executor, Awaitable>::template make<O, F_O>(std::move(a));
         }
 
+        template <bool Any, typename F, typename O, typename, typename... Ts>
+        struct const_aggregate_success : std::false_type {};
+
+        template <typename F, typename O, typename... Ts>
+        struct const_aggregate_success<false, F, O, void_t<invoke_result_t<const F&, Ts...>>, Ts...>
+            : conjunction<std::is_same<O, invoke_result_t<const F&, Ts...>>,
+                std::integral_constant<bool, noexcept(std::declval<const F&>()(std::declval<Ts>()...))>> {};
+
+        template <typename F, typename O, typename... Ts>
+        struct const_aggregate_success<true, F, O, void_t<invoke_result_t<const F&, size_t, Ts>...>, Ts...>
+            : conjunction<std::is_same<O, invoke_result_t<const F&, size_t, Ts>>...,
+                std::integral_constant<bool, noexcept(std::declval<const F&>()(std::declval<size_t>(), std::declval<Ts>()))>...> {};
+
+        template <bool Any, typename R, typename F, typename G, typename... Ts>
+        struct aggregate_adaptor {
+            using output_t = invoke_result_t<G&, flow_async_agg_err_t&&>;
+            F f;
+            G g;
+
+            output_t operator()(R&& input) noexcept { return run(f, g, input); }
+
+            template <typename Q = F, std::enable_if_t<
+                const_result_handler_compatible<G, flow_async_agg_err_t, output_t>::value &&
+                is_nothrow_invocable_with<const G&, flow_async_agg_err_t&&>::value &&
+                const_aggregate_success<Any, Q, output_t, void, Ts...>::value, int> = 0>
+            output_t operator()(R&& input) const noexcept { return run(f, g, input); }
+
+        private:
+            template <typename H, typename D>
+            static output_t run(H& success, D& failure, R& input) noexcept {
+                if (input.has_error()) return failure(std::move(input).error());
+                return complete(success, input.value(), std::integral_constant<bool, Any>{});
+            }
+
+            template <typename H, typename D>
+            static output_t complete(H& success, D& data, std::false_type) noexcept {
+                return unpack_and_call(success, std::move(data.get()));
+            }
+
+            template <typename H, typename D>
+            static output_t complete(H& success, D& data, std::true_type) noexcept {
+                return visit_and_call(success, data.winner(), std::move(data.get()));
+            }
+        };
+
         // when_all_node
         template <typename Executor, typename F, typename G, bool Fast, typename ... BPs>
         struct when_all_node {
@@ -591,23 +668,9 @@ namespace flux_foundry {
 
                 using result_type = typename awaitable_t::result_type;
                 using factory_t = detail::aggregator_awaitable_factory<awaitable_t, BPs...>;
-                auto adaptor = [f = std::move(node.f), g = std::move(node.g)](result_type&& t) noexcept {
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    try {
-#endif
-                        LIKELY_IF (t.has_value()) {
-                            return unpack_and_call(f, std::move(t.value().get()));
-                        }
-                        return g(std::move(t.error()));
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    } catch (...) {
-                        return F_O(error_tag, std::current_exception());
-                    }
-#endif
-                };
-
-                return flow_async_node<F_I, F_O, wrapper_t, decltype(adaptor), factory_t> {
-                    std::move(wrapper), std::move(adaptor), factory_t(std::move(bps)...)
+                using adaptor = aggregate_adaptor<false, result_type, F, G, typename BPs::O_t::value_type...>;
+                return flow_async_node<F_I, F_O, wrapper_t, adaptor, factory_t> {
+                    std::move(wrapper), adaptor{std::move(node.f), std::move(node.g)}, factory_t(std::move(bps)...)
                 };
             }
         };
@@ -646,24 +709,9 @@ namespace flux_foundry {
                 using result_type = typename awaitable_t::result_type;
                 using factory_t = detail::aggregator_awaitable_factory<awaitable_t, BPs...>;
 
-                auto adaptor = [f = std::move(node.f), g = std::move(node.g)](result_type&& t) noexcept {
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    try {
-#endif
-                        LIKELY_IF (t.has_value()) {
-                            auto winner = t.value().winner();
-                            return visit_and_call(f, winner, std::move(t.value().get()));
-                        }
-                        return g(std::move(t.error()));
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    } catch (...) {
-                        return F_O(error_tag, std::current_exception());
-                    }
-#endif
-                };
-
-                return flow_async_node<F_I, F_O, wrapper_t, decltype(adaptor), factory_t> {
-                    std::move(wrapper), std::move(adaptor), factory_t(std::move(bps)...)
+                using adaptor = aggregate_adaptor<true, result_type, F, G, typename BPs::O_t::value_type...>;
+                return flow_async_node<F_I, F_O, wrapper_t, adaptor, factory_t> {
+                    std::move(wrapper), adaptor{std::move(node.f), std::move(node.g)}, factory_t(std::move(bps)...)
                 };
             }
         };
@@ -676,18 +724,8 @@ namespace flux_foundry {
             template <typename F_I>
             static constexpr auto make(end_node&& self)
                 noexcept(std::is_nothrow_move_constructible<F>::value) {
-                auto wrapper = [f = std::move(self.f)](F_I&& in) mutable noexcept {
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    try {
-#endif
-                        return f(std::move(in));
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                    } catch (...) {
-                        return F_I(error_tag, std::current_exception());
-                    }
-#endif
-                };
-                return flow_end_node<F_I, F_I, decltype(wrapper)>(std::move(wrapper));
+                using wrapper = result_handler_wrapper<end_step, F, F_I, F_I>;
+                return flow_end_node<F_I, F_I, wrapper>(wrapper{std::move(self.f)});
             }
         };
 
@@ -715,7 +753,7 @@ namespace flux_foundry {
                 "and must be nothrow-invocable.");
 #endif
 
-            using F_O = invoke_result_t<F, O&&>;
+            using F_O = invoke_result_t<F&, O&&>;
             static_assert(std::is_same<O, F_O>::value,
                 "The callable F in end must return a object of the same type as the current Blueprint's output");
 

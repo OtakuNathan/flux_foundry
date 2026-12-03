@@ -99,6 +99,11 @@ flux_foundry_add_noexc_probe(flux_foundry_external_async_awaitable_probe_noexc e
 add_test(NAME external_async_awaitable_probe_noexc COMMAND flux_foundry_external_async_awaitable_probe_noexc)
 set_tests_properties(external_async_awaitable_probe_noexc PROPERTIES LABELS "smoke;extension;noexc")
 
+flux_foundry_add_probe(flux_foundry_external_async_awaitable_probe_mixed external_async_awaitable_probe.cpp)
+target_compile_definitions(flux_foundry_external_async_awaitable_probe_mixed PRIVATE FLUX_FOUNDRY_HAS_EXCEPTIONS=0)
+add_test(NAME external_async_awaitable_probe_mixed COMMAND flux_foundry_external_async_awaitable_probe_mixed)
+set_tests_properties(external_async_awaitable_probe_mixed PROPERTIES LABELS "smoke;extension")
+
 flux_foundry_add_probe(flux_foundry_core_edge_cases core_edge_cases.cpp)
 add_test(NAME core_edge_cases COMMAND flux_foundry_core_edge_cases)
 set_tests_properties(core_edge_cases PROPERTIES LABELS "smoke")
@@ -161,6 +166,11 @@ if(TARGET flux_foundry_gsource_executor)
     target_link_libraries(flux_foundry_gsource_executor_contract PRIVATE flux_foundry::gsource_executor)
     add_test(NAME gsource_executor_contract COMMAND flux_foundry_gsource_executor_contract)
     set_tests_properties(gsource_executor_contract PROPERTIES LABELS "smoke;contract;gsource" TIMEOUT 20
+        ENVIRONMENT "G_DEBUG=fatal-warnings")
+    flux_foundry_add_noexc_probe(flux_foundry_gsource_executor_contract_noexc gsource_executor_contract.cpp)
+    target_link_libraries(flux_foundry_gsource_executor_contract_noexc PRIVATE flux_foundry::gsource_executor)
+    add_test(NAME gsource_executor_contract_noexc COMMAND flux_foundry_gsource_executor_contract_noexc)
+    set_tests_properties(gsource_executor_contract_noexc PROPERTIES LABELS "smoke;contract;gsource;noexc" TIMEOUT 20
         ENVIRONMENT "G_DEBUG=fatal-warnings")
 endif()
 
@@ -484,7 +494,7 @@ endif()
 # Constant construction is optional; retain the existing C++14 runtime baseline.
 foreach(std 14 17 20)
     if("cxx_std_${std}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-        foreach(probe constexpr_blueprint_demo const_transform_contract flow_error_context)
+        foreach(probe constexpr_blueprint_demo const_transform_contract flow_error_context noexcept_probe)
             set(target flux_foundry_${probe}_cxx${std})
             flux_foundry_add_probe(${target} ${probe}.cpp)
             flux_foundry_add_noexc_probe(${target}_noexc ${probe}.cpp)
@@ -515,6 +525,15 @@ if("cxx_std_17" IN_LIST CMAKE_CXX_COMPILE_FEATURES AND CMAKE_CXX_COMPILER_ID MAT
             -DFF_TEST_${node_macro} -DFF_TEST_DIFFERENT_RESULT)
         add_const_view_rejection(const_view_${node}_throwing_const_rejection
             -DFF_TEST_${node_macro} -DFF_TEST_THROWING_CONST -fno-exceptions -DFLUX_FOUNDRY_NO_EXCEPTION_STRICT=1)
+    endforeach()
+    foreach(node then on_error end)
+        string(TOUPPER "${node}" node_macro)
+        add_test(NAME throwing_status_${node}_rejection
+            COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -fsyntax-only -I${PROJECT_SOURCE_DIR}
+                -DFF_TEST_THROWING_STATUS_${node_macro} ${CMAKE_CURRENT_SOURCE_DIR}/noexcept_probe.cpp)
+        set_tests_properties(throwing_status_${node}_rejection PROPERTIES
+            PASS_REGULAR_EXPRESSION "error: static assertion failed[^\n]*A potentially throwing flow handler requires an error type constructible from std::exception_ptr"
+            LABELS "smoke;contract;compile-fail")
     endforeach()
 endif()
 

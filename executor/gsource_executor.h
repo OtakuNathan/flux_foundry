@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <cassert>
 #include <exception>
+#include <cstdio>
+#include <cstdlib>
 
 #include <unistd.h>
 #include <fcntl.h>
@@ -86,12 +88,17 @@ namespace flux_foundry {
                 ::close(self->m_efd);
             }
 
-            static gsource_executor_ctx* create(gsource_executor& queue) {
+            static gsource_executor_ctx* create(gsource_executor& queue) noexcept(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS) {
                 const int descriptor = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
                 if (descriptor < 0) {
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
                     std::stringstream ss;
                     ss << "failed to create eventfd, errno: " << errno;
                     throw std::runtime_error(ss.str());
+#else
+                    std::fprintf(stderr, "failed to create eventfd, errno: %d\n", errno);
+                    std::abort();
+#endif
                 }
 
                 // Store callback state in the source's existing allocation.
@@ -132,7 +139,9 @@ namespace flux_foundry {
             }
         };
 
-        gsource_executor() : ctx_(gsource_executor_ctx::create(*this)) {}
+        // An eventfd is required: report failure by exception, or abort without exceptions.
+        gsource_executor() noexcept(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS)
+            : ctx_(gsource_executor_ctx::create(*this)) {}
 
         gsource_executor(const gsource_executor&) = delete;
         gsource_executor(gsource_executor&&) noexcept = delete;

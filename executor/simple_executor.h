@@ -64,7 +64,9 @@ namespace flux_foundry {
         // CONTRACT (full-queue spin): a producer thread that is NOT the consumer
         // spins on try_emplace while the queue is full. If the consumer is (directly
         // or indirectly) blocked waiting on that producer, this deadlocks. Producers
-        // must never block the consumer's progress path while dispatching.
+        // must never block the consumer's progress path while dispatching. If a
+        // pre-run producer fills the queue, run() must still start to drain it,
+        // even when shutdown has already been requested.
         void dispatch(task_wrapper_sbo&& sbo) noexcept {
             auto& ctrl = ctrl_.get();
             for (backoff_strategy<> gate_backoff;; gate_backoff.yield()) {
@@ -86,13 +88,6 @@ namespace flux_foundry {
                     sbo();
                     ctrl.fetch_sub(pending_unit, std::memory_order_acq_rel);
                     break;
-                }
-
-                auto state = ctrl.load(std::memory_order_acquire);
-                if (is_shutdown(state) && !is_running(state)) {
-                    ctrl.fetch_sub(pending_unit, std::memory_order_acq_rel);
-                    assert(false && "executor is shutdown.");
-                    std::abort();
                 }
             }
         }

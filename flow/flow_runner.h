@@ -66,6 +66,17 @@ namespace flux_foundry {
         };
 #endif
 
+        template <typename Node>
+        using async_result_t = typename Node::Df_t::awaitable_t::async_result_type;
+
+        template <typename Node>
+        using can_forward_async_error = std::is_constructible<typename Node::O_t, in_place_index<1>,
+            typename async_result_t<Node>::error_type&&>;
+
+        template <typename Node>
+        using async_failure_t = std::conditional_t<can_forward_async_error<Node>::value,
+            typename Node::O_t::error_type, typename async_result_t<Node>::error_type>;
+
         template <typename E>
         auto submit_error_from_factory(int code, int) -> decltype(async_submission_failed_error<E>::make(code)) {
             return async_submission_failed_error<E>::make(code);
@@ -409,79 +420,54 @@ namespace flux_foundry {
         }
 #endif
 
-        void operator()(const I_t& param)
-            noexcept(std::is_nothrow_copy_constructible<I_t>::value) {
-            // Controller is created lazily per run-start so a moved-from runner can be
-            // safely resumed by internal continuations without sharing external controller state.
-            if (!bp()) {
-                return;
-            }
+        // A false return means the run did not start; no receiver will be invoked.
+        bool operator()(const I_t& param)
+            noexcept(std::is_nothrow_copy_constructible<I_t>::value && noexcept(init_controller())) {
+            if (!bp() || (!controller && !init_controller())) return false;
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
-
-            LIKELY_IF (!controller) {
-                init_controller();
-                UNLIKELY_IF (!controller) {
-                    return;
-                }
-            }
             ipc<node_count - 1>::run(*this, I_t(param));
+            return true;
         }
 
-        void operator()(I_t&& param) noexcept {
-            // Controller is created lazily per run-start so a moved-from runner can be
-            // safely resumed by internal continuations without sharing external controller state.
-            if (!bp()) {
-                return;
-            }
+        bool operator()(I_t&& param) noexcept(noexcept(init_controller())) {
+            if (!bp() || (!controller && !init_controller())) return false;
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
-
-            LIKELY_IF (!controller) {
-                init_controller();
-                UNLIKELY_IF (!controller) {
-                    return;
-                }
-            }
-
             ipc<node_count - 1>::run(*this, std::move(param));
+            return true;
         }
 
         template <typename ... Args,
-            std::enable_if_t<std::is_constructible<typename I_t::value_type, Args&& ...>::value>* = nullptr>
-        void operator()(Args&& ... params) noexcept {
-            // Controller is created lazily per run-start so a moved-from runner can be
-            // safely resumed by internal continuations without sharing external controller state.
-            if (!bp()) {
-                return;
-            }
+            std::enable_if_t<std::is_constructible<I_t, in_place_index<0>, Args&& ...>::value>* = nullptr>
+        bool operator()(Args&& ... params)
+            noexcept(std::is_nothrow_constructible<I_t, in_place_index<0>, Args&&...>::value && noexcept(init_controller())) {
+            if (!bp() || (!controller && !init_controller())) return false;
 #ifndef NDEBUG
             runner_impl::invocation_guard guard{state_};
 #endif
-
-            LIKELY_IF (!controller) {
-                init_controller();
-                UNLIKELY_IF (!controller) {
-                    return;
-                }
-            }
-            ipc<node_count - 1>::run(*this, I_t(value_tag, std::forward<Args>(params)...));
+            I_t input(value_tag, std::forward<Args>(params)...);
+            ipc<node_count - 1>::run(*this, std::move(input));
+            return true;
         }
 
     private:
+        // Default controllers are created lazily; custom controllers must be supplied.
         template <typename P = controller_ptr, std::enable_if_t<std::is_same<P, lite_ptr<flow_controller>>::value, int> = 0>
-        void init_controller() noexcept {
+        bool init_controller() noexcept(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS) {
 #if FLUX_FOUNDRY_FLOW_CONTROLLER_ALIGNED_ALLOC
             controller = make_lite_ptr_with_allocator<flow_controller>(aligned_malloc_allocator{});
 #else
             controller = make_lite_ptr<flow_controller>();
 #endif
+            return static_cast<bool>(controller);
         }
 
         template <typename P = controller_ptr, std::enable_if_t<!std::is_same<P, lite_ptr<flow_controller>>::value, int> = 0>
-        void init_controller() noexcept {
+        bool init_controller() noexcept {
+            return false;
         }
 
         template <typename D, size_t AlignN, typename A>
@@ -567,14 +553,26 @@ namespace flux_foundry {
                 );
             }
 
+            template <typename Node, typename E, typename Inline>
+            static void dispatch_async_failure(Node& node, flow_runner& self, E&& error, Inline inlined,
+                                               std::true_type) noexcept {
+                dispatch_impl(node.dispatcher(), self, typename Node::O_t(error_tag, std::forward<E>(error)), inlined);
+            }
+
+            template <typename Node, typename E, typename Inline>
+            static void dispatch_async_failure(Node& node, flow_runner& self, E&& error, Inline inlined,
+                                               std::false_type) noexcept {
+                using resume_t = runner_impl::async_result_t<Node>;
+                make_async_next_step<resume_t>(self.data, node.dispatcher(), node.adaptor(), self.controller, inlined)(
+                    resume_t(error_tag, std::forward<E>(error)));
+            }
+
             template <typename node_t, typename param_t, size_t I_ = I, std::enable_if_t<I_ != 0>* = nullptr>
             static void dispatch(node_t& node, flow_runner& self, param_t&&, flow_impl::node_tag_async, std::true_type /*canceled?*/) noexcept {
-                using node_output_t = typename node_t::O_t;
-                auto& dispatcher = node.dispatcher();
-                dispatch_impl(dispatcher, self, 
-                    node_output_t(error_tag, cancel_error<typename node_output_t::error_type>::make(cancel_kind::soft)),
-                    std::integral_constant<bool, flow_impl::is_inline_dispatcher_v<typename node_t::D_t>>{}
-                );
+                using error_t = runner_impl::async_failure_t<node_t>;
+                dispatch_async_failure(node, self, cancel_error<error_t>::make(cancel_kind::soft),
+                    std::integral_constant<bool, flow_impl::is_inline_dispatcher_v<typename node_t::D_t>>{},
+                    runner_impl::can_forward_async_error<node_t>{});
             }
 
             // Keep the concrete closure until the delegate stores it, avoiding
@@ -709,11 +707,10 @@ namespace flux_foundry {
 
                 auto awaitable_or_error = factory(std::forward<param_t>(in));
                 using is_inline_executor_t = std::integral_constant<bool, flow_impl::is_inline_dispatcher_v<typename node_t::D_t>>;
-                using node_output_t = typename node_t::O_t;
-                
                 // failed to create the awaitable
                 UNLIKELY_IF (!awaitable_or_error.has_value()) {
-                    dispatch_impl(dispatcher, self, node_output_t(error_tag, std::move(awaitable_or_error.error())), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(awaitable_or_error.error()), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                     return;
                 }
                 
@@ -736,10 +733,10 @@ namespace flux_foundry {
 #ifndef NDEBUG
                     if (is_inline_executor_t::value) self.state_ = runner_impl::runner_state::running;
 #endif
-                    node_output_t failure(error_tag,
-                        runner_impl::make_submit_error<typename node_output_t::error_type>(awaitable, submit_code, 0));
+                    auto failure = runner_impl::make_submit_error<runner_impl::async_failure_t<node_t>>(awaitable, submit_code, 0);
                     awaitable.release();
-                    dispatch_impl(dispatcher, self, std::move(failure), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(failure), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                 }
             }
 
@@ -752,10 +749,10 @@ namespace flux_foundry {
                 using is_inline_executor_t = std::integral_constant<bool, flow_impl::is_inline_dispatcher_v<typename node_t::D_t>>;
                 auto awaitable_or_error = factory(std::forward<param_t>(in));
 
-                using node_output_t = typename node_t::O_t;
                 // failed to create the awaitable
                 UNLIKELY_IF (!awaitable_or_error.has_value()) {
-                    dispatch_impl(dispatcher, self, node_output_t(error_tag, std::move(awaitable_or_error.error())), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(awaitable_or_error.error()), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                     return;
                 }
 
@@ -775,8 +772,9 @@ namespace flux_foundry {
                     auto cancel_type = self.controller->is_soft_canceled() ? cancel_kind::soft : cancel_kind::hard;
                     // operation is canceled
                     awaitable.release();
-                    dispatch_impl(dispatcher, self, 
-                        node_output_t(error_tag, cancel_error<typename node_output_t::error_type>::make(cancel_type)), is_inline_executor_t{});
+                    using error_t = runner_impl::async_failure_t<node_t>;
+                    dispatch_async_failure(node, self, cancel_error<error_t>::make(cancel_type), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                     return;
                 }
 
@@ -808,10 +806,10 @@ namespace flux_foundry {
                     g.controller->unlock(state);
                     g.controller = nullptr;
 
-                    node_output_t failure(error_tag,
-                        runner_impl::make_submit_error<typename node_output_t::error_type>(awaitable, submit_code, 0));
+                    auto failure = runner_impl::make_submit_error<runner_impl::async_failure_t<node_t>>(awaitable, submit_code, 0);
                     awaitable.release();
-                    dispatch_impl(dispatcher, self, std::move(failure), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(failure), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                 }
             }
 
@@ -937,8 +935,9 @@ namespace flux_foundry {
         }
 
         template <typename ... Args,
-            std::enable_if_t<std::is_constructible<typename I_t::value_type, Args&& ...>::value>* = nullptr>
-        void operator()(Args&& ... params) noexcept {
+            std::enable_if_t<std::is_constructible<I_t, in_place_index<0>, Args&& ...>::value>* = nullptr>
+        void operator()(Args&& ... params)
+            noexcept(std::is_nothrow_constructible<I_t, in_place_index<0>, Args&&...>::value) {
             if (!bp()) {
                 return;
             }
@@ -1050,6 +1049,20 @@ namespace flux_foundry {
                 };
             }
 
+            template <typename Node, typename E, typename Inline>
+            static void dispatch_async_failure(Node& node, flow_fast_runner& self, E&& error, Inline inlined,
+                                               std::true_type) noexcept {
+                dispatch_impl(node.dispatcher(), self, typename Node::O_t(error_tag, std::forward<E>(error)), inlined);
+            }
+
+            template <typename Node, typename E, typename Inline>
+            static void dispatch_async_failure(Node& node, flow_fast_runner& self, E&& error, Inline inlined,
+                                               std::false_type) noexcept {
+                using resume_t = runner_impl::async_result_t<Node>;
+                make_async_next_step<resume_t>(self.data, node.dispatcher(), node.adaptor(), inlined)(
+                    resume_t(error_tag, std::forward<E>(error)));
+            }
+
             template <typename node_t, typename param_t, size_t I_ = I, std::enable_if_t<I_ != 0>* = nullptr>
             static void dispatch(node_t& node, flow_fast_runner& self, param_t&& in, flow_impl::node_tag_async) noexcept {
                 auto& dispatcher = node.dispatcher();
@@ -1059,10 +1072,10 @@ namespace flux_foundry {
                 auto awaitable_or_err = factory(std::forward<param_t>(in));
                 using is_inline_executor_t = std::integral_constant<bool, flow_impl::is_inline_dispatcher_v<typename node_t::D_t>>;
 
-                using node_output_t = typename node_t::O_t;
                 UNLIKELY_IF (!awaitable_or_err.has_value()) {
                     // failed to create the awaitable
-                    dispatch_impl(dispatcher, self, node_output_t(error_tag, std::move(awaitable_or_err.error())), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(awaitable_or_err.error()), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                     return;
                 }
 
@@ -1083,10 +1096,10 @@ namespace flux_foundry {
 #ifndef NDEBUG
                     if (is_inline_executor_t::value) self.state_ = runner_impl::runner_state::running;
 #endif
-                    node_output_t failure(error_tag,
-                        runner_impl::make_submit_error<typename node_output_t::error_type>(awaitable, submit_code, 0));
+                    auto failure = runner_impl::make_submit_error<runner_impl::async_failure_t<node_t>>(awaitable, submit_code, 0);
                     awaitable.release();
-                    dispatch_impl(dispatcher, self, std::move(failure), is_inline_executor_t{});
+                    dispatch_async_failure(node, self, std::move(failure), is_inline_executor_t{},
+                        runner_impl::can_forward_async_error<node_t>{});
                 }
             }
 
@@ -1098,7 +1111,7 @@ namespace flux_foundry {
             flow_impl::is_blueprint<std::decay_t<bp_t>>,
             negation<std::is_lvalue_reference<bp_t>>
         >, int> = 0>
-    auto make_fast_runner(bp_t&& bp) noexcept {
+    auto make_fast_runner(bp_t&& bp) {
         using bp_decay = std::decay_t<bp_t>;
         using bp_storage = runner_impl::bp_storage<bp_decay&&>;
         return flow_fast_runner<bp_storage, stub_receiver<typename bp_decay::O_t>>(bp_storage(std::move(bp)));
@@ -1120,7 +1133,7 @@ namespace flux_foundry {
             flow_impl::is_blueprint<std::decay_t<bp_t>>,
             negation<std::is_lvalue_reference<bp_t>>
         >, int> = 0>
-    auto make_fast_runner(bp_t&& bp, receiver_t receiver) noexcept {
+    auto make_fast_runner(bp_t&& bp, receiver_t receiver) {
         using bp_decay = std::decay_t<bp_t>;
         using bp_storage = runner_impl::bp_storage<bp_decay&&>;
         return flow_fast_runner<bp_storage, receiver_t>(bp_storage(std::move(bp)), std::move(receiver));

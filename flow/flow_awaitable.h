@@ -39,6 +39,14 @@ namespace flux_foundry {
             static_assert(noexcept(op.make_submit_error(code)), "make_submit_error(int) must be noexcept.");
             return op.make_submit_error(code);
         }
+
+        // An opt-in request adapter does not consume or replace an upstream error.
+        template <typename A, typename = void>
+        struct forwards_awaitable_input_error : std::false_type {};
+
+        template <typename A>
+        struct forwards_awaitable_input_error<A, void_t<typename A::forward_input_error>>
+            : std::true_type {};
     }
     // Opt-in contract for awaitables which always call resume() from submit()
     // before returning success. The default is deliberately conservative: an
@@ -400,12 +408,24 @@ namespace flux_foundry {
             "Must be able to provide whether the awaitable is fully created and initialized.");
 
     private:
+        template <typename A>
+        static auto available(A* aw, int) noexcept -> std::enable_if_t<decltype(detect_available<A>(0))::value, bool> {
+            return static_cast<bool>(aw->available());
+        }
+
+        static bool available(awaitable*, ...) noexcept { return true; }
+
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
         template <typename ... Args>
         static result_t<typename awaitable::access_delegate, node_error_t>
         create(std::true_type, Args&& ... param) noexcept {
             try {
                 auto aw = new awaitable(std::forward<Args>(param)...);
+                if (!allow_throwing_ctor && !available(aw, 0)) {
+                    aw->release();
+                    return result_t<typename awaitable::access_delegate, node_error_t>(
+                        error_tag, awaitable_creating_error<std::exception_ptr>::make());
+                }
                 return result_t<typename awaitable::access_delegate, node_error_t>(value_tag, aw->delegate());
             } catch (...) {
                 return result_t<typename awaitable::access_delegate, node_error_t>(error_tag, std::current_exception());
@@ -430,6 +450,18 @@ namespace flux_foundry {
         }
 
     public:
+        using output_t = result_t<typename awaitable::access_delegate, node_error_t>;
+
+        template <typename A = awaitable, typename T, typename E,
+            std::enable_if_t<detail::forwards_awaitable_input_error<A>::value &&
+                std::is_nothrow_constructible<node_error_t, E&&>::value &&
+                std::conditional_t<allow_throwing_ctor, std::is_constructible<A, result_t<T, E>&&>,
+                    std::is_nothrow_constructible<A, result_t<T, E>&&>>::value, int> = 0>
+        output_t operator()(result_t<T, E>&& input) const noexcept {
+            if (input.has_error()) return output_t(error_tag, std::move(input).error());
+            return create(std::integral_constant<bool, captures_exception>{}, std::move(input));
+        }
+
         template <typename A = awaitable, typename ... Args,
             std::enable_if_t<std::conditional_t<allow_throwing_ctor,
                 std::is_constructible<A, Args&&...>,

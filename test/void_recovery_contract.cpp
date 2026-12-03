@@ -189,8 +189,9 @@ template <typename Runner>
 void test_void_catch(Runner runner) {
     const auto matched = std::make_exception_ptr(std::runtime_error("source"));
     const auto unmatched = std::make_exception_ptr(std::logic_error("unmatched"));
-    // 0: bypass; 1: matching recovery; 2: nonmatching propagation; 3: handler throws.
-    for (int mode = 0; mode != 4; ++mode) {
+    // 0: bypass; 1: matching recovery; 2: nonmatching propagation;
+    // 3: handler throws; 4: empty exception_ptr propagation.
+    for (int mode = 0; mode != 5; ++mode) {
         int handlers = 0, terminals = 0;
         bool success = false, replacement = false, handler_state = false;
         std::exception_ptr output_error;
@@ -198,7 +199,8 @@ void test_void_catch(Runner runner) {
             | ff::transform([](int) noexcept {})
             | ff::then([&](void_result&& in) noexcept -> void_result {
                 if (mode == 0) return std::move(in);
-                return void_result(ff::error_tag, mode == 2 ? unmatched : matched);
+                return void_result(ff::error_tag,
+                    mode == 4 ? std::exception_ptr{} : mode == 2 ? unmatched : matched);
             })
             | ff::catch_exception<std::runtime_error>(
                 [state = std::unique_ptr<int>(new int(40)), &handlers, &handler_state, mode]
@@ -212,9 +214,11 @@ void test_void_catch(Runner runner) {
                 success = in.has_value();
                 if (in.has_error()) {
                     output_error = in.error();
-                    try { std::rethrow_exception(in.error()); }
-                    catch (const std::range_error&) { replacement = true; }
-                    catch (...) {}
+                    if (output_error) {
+                        try { std::rethrow_exception(output_error); }
+                        catch (const std::range_error&) { replacement = true; }
+                        catch (...) {}
+                    }
                 }
                 return std::move(in);
             });
@@ -225,6 +229,7 @@ void test_void_catch(Runner runner) {
         check(success == (mode < 2), "void catch_exception success/error result");
         check(mode != 2 || output_error == unmatched, "void catch_exception preserves unmatched exception");
         check(mode != 3 || replacement, "void catch_exception captures handler exception");
+        check(mode != 4 || !output_error, "void catch_exception preserves empty error");
     }
 }
 
@@ -301,6 +306,36 @@ void test_typed_catch(Runner runner) {
         check(fail || same_pointer, "move-only catch_exception bypass preserves ownership");
     }
 }
+
+struct borrowed_exception_handler {
+    const long* value;
+    int* calls;
+
+    const long& operator()(const std::runtime_error&) const & noexcept {
+        ++*calls;
+        return *value;
+    }
+    long operator()(std::runtime_error&&) && = delete;
+};
+
+void test_const_borrowed_catch() {
+    const long recovered = 42;
+    int calls = 0;
+    long actual = 0;
+    using long_result = ff::result_t<long, std::exception_ptr>;
+    const auto bp = ff::make_blueprint<int>()
+        | ff::then([](int_result&&) -> int_result { throw std::runtime_error("source"); })
+        | ff::catch_exception<std::runtime_error>(borrowed_exception_handler{&recovered, &calls})
+        | ff::then([&actual](long_result&& in) noexcept -> long_result {
+            actual = in.value();
+            return std::move(in);
+        })
+        | ff::end();
+    auto runner = ff::make_fast_runner_view(bp);
+    runner(7);
+    check(calls == 1 && actual == recovered,
+          "const borrowed catch_exception uses its lvalue signature and owns its output");
+}
 #endif
 
 template <typename Runner>
@@ -317,6 +352,9 @@ void test_all(Runner runner) {
 int main() {
     test_all(std::true_type{});
     test_all(std::false_type{});
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+    test_const_borrowed_catch();
+#endif
     std::printf("%s: void and typed recovery contracts (compiler exceptions=%d, strict=%d)\n",
                 failures == 0 ? "PASS" : "FAIL", FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS,
                 FLUX_FOUNDRY_NO_EXCEPTION_STRICT);

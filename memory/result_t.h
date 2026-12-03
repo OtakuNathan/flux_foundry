@@ -31,6 +31,26 @@ namespace flux_foundry {
             noexcept(std::is_nothrow_move_constructible<E>::value) : _error(std::move(e)) {
         }
 
+        template <typename F, std::enable_if_t<!std::is_same<E, F>::value &&
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+            std::is_constructible<E, const F&>::value
+#else
+            std::is_nothrow_constructible<E, const F&>::value
+#endif
+            , int> = 0>
+        constexpr explicit error_t(const error_t<F>& other)
+            noexcept(std::is_nothrow_constructible<E, const F&>::value) : _error(other.error()) {}
+
+        template <typename F, std::enable_if_t<!std::is_same<E, F>::value &&
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+            std::is_constructible<E, F&&>::value
+#else
+            std::is_nothrow_constructible<E, F&&>::value
+#endif
+            , int> = 0>
+        constexpr explicit error_t(error_t<F>&& other)
+            noexcept(std::is_nothrow_constructible<E, F&&>::value) : _error(std::move(other).error()) {}
+
         template <typename... Args,
             std::enable_if_t<conjunction_v<negation<is_self_constructing<error_t, Args&&...>>,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
@@ -152,9 +172,9 @@ namespace flux_foundry {
         using error_type = E;
 
         result_t(const result_t &) = default;
-        result_t(result_t &&) noexcept = default;
+        result_t(result_t &&) = default;
         result_t &operator=(const result_t &) = default;
-        result_t &operator=(result_t &&) noexcept = default;
+        result_t &operator=(result_t &&) = default;
         ~result_t() = default;
 
         bool has_value() const noexcept {
@@ -216,7 +236,7 @@ namespace flux_foundry {
         }
 
         template <typename U, typename F, typename other_base = typename result_t<U, F>::base,
-            std::enable_if_t<conjunction_v<negation<std::is_void<U>>,
+            std::enable_if_t<conjunction_v<disjunction<std::is_void<T>, negation<std::is_void<U>>>,
                 negation<conjunction<std::is_same<T, U>, std::is_same<E, F> > >,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::is_constructible<base, other_base &&>
@@ -230,7 +250,7 @@ namespace flux_foundry {
         }
 
         template <typename U, typename F, typename other_base = typename result_t<U, F>::base,
-            std::enable_if_t<conjunction_v<negation<std::is_void<U>>,
+            std::enable_if_t<conjunction_v<disjunction<std::is_void<T>, negation<std::is_void<U>>>,
                 negation<conjunction<std::is_same<T, U>, std::is_same<E, F> > >,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::is_constructible<base, const other_base &>
@@ -245,7 +265,7 @@ namespace flux_foundry {
 
         template <typename U, typename F,
             class other_base = typename result_t<U, F>::base,
-            std::enable_if_t<conjunction_v<negation<std::is_void<U>>,
+            std::enable_if_t<conjunction_v<disjunction<std::is_void<T>, negation<std::is_void<U>>>,
                 negation<conjunction<std::is_same<T, U>, std::is_same<E, F> > >,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::is_assignable<base&, other_base &&>
@@ -260,7 +280,7 @@ namespace flux_foundry {
         }
 
         template <typename U, typename F, typename other_base = typename result_t<U, F>::base,
-            std::enable_if_t<conjunction_v<negation<std::is_void<U>>,
+            std::enable_if_t<conjunction_v<disjunction<std::is_void<T>, negation<std::is_void<U>>>,
                 negation<conjunction<std::is_same<T, U>, std::is_same<E, F> > >,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::is_assignable<base&, const other_base &>
@@ -296,7 +316,7 @@ namespace flux_foundry {
                 std::is_nothrow_copy_constructible<T_>
 #endif
         >>* = nullptr>
-        result_t& operator=(std::add_lvalue_reference_t<std::decay_t<const T_>> t)
+        result_t& operator=(std::add_lvalue_reference_t<const std::decay_t<T_>> t)
             noexcept(noexcept(std::declval<base&>() = t)) {
             this->_as_base() = t;
             return *this;
@@ -322,7 +342,7 @@ namespace flux_foundry {
             std::is_nothrow_copy_constructible<F_>::value
 #endif
         >* = nullptr>
-        result_t& operator=(std::add_lvalue_reference_t<std::decay_t<const F_>> err)
+        result_t& operator=(std::add_lvalue_reference_t<const std::decay_t<F_>> err)
             noexcept(noexcept(std::declval<base&>() = err)) {
             this->_as_base() = err;
             return *this;

@@ -275,8 +275,25 @@ void batch_move_cases() {
               "empty/partial/full move chains release each packet exactly once");
     }
 }
+template <typename Awaitable>
+void upstream_error_case() {
+    fake_api::reset();
+    const auto original = lifecycle_test::failure();
+    int calls = 0;
+    auto bp = make_blueprint<context*, E>() | await<Awaitable>() | end();
+    auto observer = make_callback_receiver([&](output&& out) noexcept {
+        ++calls;
+        check(out.has_error() && out.error() == original, "RX forwards original upstream error");
+    });
+    auto runner = make_fast_runner_view(bp, observer);
+    runner(result_t<context*, E>(error_tag, original));
+    check(calls == 1 && !fake_api::rx_calls && !fake_api::allocated,
+          "upstream error completes once without touching RX");
+}
 } // namespace
 int main() {
+    upstream_error_case<aw>();
+    upstream_error_case<fast_aw>();
     receive_case(false);
     receive_case(true);
     cancel_case(false, false);

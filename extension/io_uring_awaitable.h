@@ -151,6 +151,7 @@ template <typename Operation, typename E = flow_async_agg_err_t>
 struct io_uring_awaitable final
     : awaitable_base<io_uring_awaitable<Operation, E>, io_uring_result<Operation>, E> {
     using async_result_type = result_t<io_uring_result<Operation>, E>;
+    using forward_input_error = void;
     using request_type = io_uring_request<Operation>;
     static_assert(std::is_object<Operation>::value
             && !std::is_const<Operation>::value && !std::is_volatile<Operation>::value,
@@ -165,12 +166,12 @@ struct io_uring_awaitable final
         "I/O awaitable requirement: specialize extension::detail::io_error<E> with static E make(int) noexcept.");
 
     explicit io_uring_awaitable(result_t<request_type, E>&& input) noexcept
-        : request(std::move(input).value()) {}
-    bool available() const noexcept { return request.context != nullptr; }
+        : request(std::move(input)) {}
+    bool available() const noexcept { return request.has_value() && request.value().context != nullptr; }
     int submit() noexcept {
         if (!available()) return -EINVAL;
         this->retain(); // Kernel/backend lifetime survives logical cancellation.
-        const int rc = request.context->enqueue(request.operation, &on_complete, this);
+        const int rc = request.value().context->enqueue(request.value().operation, &on_complete, this);
         if (rc) this->release();
         return rc;
     }
@@ -179,14 +180,14 @@ struct io_uring_awaitable final
     void cancel() noexcept {}
 
 private:
-    request_type request;
+    result_t<request_type, E> request;
     static void on_complete(void* data, int result, unsigned flags) noexcept {
         auto* self = static_cast<io_uring_awaitable*>(data);
         if (result < 0)
             self->resume(async_result_type(error_tag, detail::io_error<E>::make(-result)));
         else
             self->resume(async_result_type(value_tag,
-                io_uring_result<Operation>{std::move(self->request.operation), result, flags}));
+                io_uring_result<Operation>{std::move(self->request.value().operation), result, flags}));
         self->release(); // Backend reference; resume may have consumed the flow reference.
     }
 };
@@ -200,6 +201,7 @@ template <typename Operation, typename E = flow_async_agg_err_t>
 struct io_uring_fast_awaitable final
     : fast_awaitable_base<io_uring_fast_awaitable<Operation, E>, io_uring_result<Operation>, E> {
     using async_result_type = result_t<io_uring_result<Operation>, E>;
+    using forward_input_error = void;
     using request_type = io_uring_request<Operation>;
     static_assert(std::is_object<Operation>::value
             && !std::is_const<Operation>::value && !std::is_volatile<Operation>::value,
@@ -214,21 +216,21 @@ struct io_uring_fast_awaitable final
         "I/O awaitable requirement: specialize extension::detail::io_error<E> with static E make(int) noexcept.");
 
     explicit io_uring_fast_awaitable(result_t<request_type, E>&& input) noexcept
-        : request(std::move(input).value()) {}
-    bool available() const noexcept { return request.context != nullptr; }
+        : request(std::move(input)) {}
+    bool available() const noexcept { return request.has_value() && request.value().context != nullptr; }
     int submit() noexcept {
-        return available() ? request.context->enqueue(request.operation, &on_complete, this) : -EINVAL;
+        return available() ? request.value().context->enqueue(request.value().operation, &on_complete, this) : -EINVAL;
     }
 
 private:
-    request_type request;
+    result_t<request_type, E> request;
     static void on_complete(void* data, int result, unsigned flags) noexcept {
         auto* self = static_cast<io_uring_fast_awaitable*>(data);
         if (result < 0)
             self->resume(async_result_type(error_tag, detail::io_error<E>::make(-result)));
         else
             self->resume(async_result_type(value_tag,
-                io_uring_result<Operation>{std::move(self->request.operation), result, flags}));
+                io_uring_result<Operation>{std::move(self->request.value().operation), result, flags}));
     }
 };
 

@@ -91,15 +91,19 @@ public:
         return true;
     }
 
-#if FLUX_FOUNDRY_HAS_EXCEPTIONS
     template <typename T_ = T, typename ... Args,
-        typename = std::enable_if_t<std::is_constructible<T_, Args&&...>::value>>
+        typename = std::enable_if_t<
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+            std::is_constructible<T_, Args&&...>::value
+#else
+            std::is_nothrow_constructible<T_, Args&&...>::value
+#endif
+        >>
     void wait_and_emplace(Args&&... args)
         noexcept(std::is_nothrow_constructible<T_, Args&&...>::value) {
         T tmp(std::forward<Args>(args)...);
         wait_and_emplace(std::move(tmp));
     }
-#endif
 
     void wait_and_emplace(T&& object) noexcept {
         backoff_strategy<> backoff;
@@ -160,7 +164,7 @@ struct mpsc_queue {
 protected:
     static constexpr size_t MASK = capacity - 1;
 
-    struct alignas(CACHE_LINE_SIZE) slot_t {
+    struct alignas(alignof(T) > CACHE_LINE_SIZE ? alignof(T) : CACHE_LINE_SIZE) slot_t {
         std::atomic<size_t> ready;
         raw_inplace_storage_base<T> storage;
 
@@ -178,9 +182,9 @@ protected:
     padded_t<size_t, CACHE_LINE_SIZE> _h { 0 };
     padded_t<std::atomic<size_t>, CACHE_LINE_SIZE> _t { 0 };
 
-    alignas(CACHE_LINE_SIZE) slot_t _data[capacity];
+    slot_t _data[capacity];
 
-    static_assert(alignof(slot_t) == CACHE_LINE_SIZE, "slot_t must use the hardware cache-line alignment");
+    static_assert(alignof(slot_t) >= CACHE_LINE_SIZE, "slot_t must be at least cache-line aligned");
 public:
     mpsc_queue() = default;
 
@@ -336,7 +340,7 @@ public:
     }
 };
 
-template <typename T, unsigned long capacity>
+template <typename T, size_t capacity>
 struct mpmc_queue {
 private:
     static_assert(conjunction_v<std::is_nothrow_move_constructible<T>, std::is_nothrow_destructible<T>>,
@@ -371,7 +375,7 @@ private:
     padded_t<std::atomic<size_t>, CACHE_LINE_SIZE> _h { 0 };
     padded_t<std::atomic<size_t>, CACHE_LINE_SIZE> _t { 0 };
 
-    static constexpr unsigned long bit_msk = capacity - 1;
+    static constexpr size_t bit_msk = capacity - 1;
 
 public:
     using value_type = T;
@@ -595,7 +599,7 @@ struct spmc_deque {
 
     std::thread::id _tid;
 
-    static constexpr unsigned long bit_msk = capacity - 1;
+    static constexpr size_t bit_msk = capacity - 1;
 
     bool is_owner() noexcept {
         return std::this_thread::get_id() == _tid;
@@ -629,10 +633,13 @@ public:
             return false;
         }
 
-        // 1. mark t_ - 1 as shared, memory_order_release is to publish the slot to consumers.
-        auto expected = make_sequence(t_ - 1, ST_PRIVATE), desired = make_sequence(t_ - 1, ST_SHARED);
-        m_q[(t_ - 1) & bit_msk].sequence.compare_exchange_strong(expected, desired,
-                                                                 std::memory_order_release, std::memory_order_relaxed);
+        // Publish the previous private slot to consumers, if there is one.
+        if (t_ != 0) {
+            auto expected = make_sequence(t_ - 1, ST_PRIVATE);
+            m_q[(t_ - 1) & bit_msk].sequence.compare_exchange_strong(
+                expected, make_sequence(t_ - 1, ST_SHARED),
+                std::memory_order_release, std::memory_order_relaxed);
+        }
 
         // 2. emplace_back
         ++t_;
@@ -661,10 +668,13 @@ public:
             return false;
         }
 
-        // 1. mark t_ - 1 as shared, memory_order_release is to publish the slot to consumers.
-        auto expected = make_sequence(t_ - 1, ST_PRIVATE), desired = make_sequence(t_ - 1, ST_SHARED);
-        m_q[(t_ - 1) & bit_msk].sequence.compare_exchange_strong(expected, desired,
-                                                                 std::memory_order_release, std::memory_order_relaxed);
+        // Publish the previous private slot to consumers, if there is one.
+        if (t_ != 0) {
+            auto expected = make_sequence(t_ - 1, ST_PRIVATE);
+            m_q[(t_ - 1) & bit_msk].sequence.compare_exchange_strong(
+                expected, make_sequence(t_ - 1, ST_SHARED),
+                std::memory_order_release, std::memory_order_relaxed);
+        }
 
         // 2. emplace_back
         ++t_;
@@ -696,6 +706,7 @@ public:
         }
 
         auto &t_ = _t.get();
+        if (t_ == 0) return {};
         auto &slot = m_q[(t_ - 1) & bit_msk];
         auto _seq = slot.sequence.load(std::memory_order_acquire);
 
@@ -712,7 +723,7 @@ public:
             // try to mark slot[t - 1] as private,
             // if the cas success, we successfully marked the slot as private
             // else the slot is stolen by consumers, nothing will happen
-            mark_as_private(t_);
+            if (t_ != 0) mark_as_private(t_);
         } else if (_seq == make_sequence(t_ - 1, ST_SHARED)) {
             if (slot.sequence.compare_exchange_strong(_seq, make_sequence(t_ - 1, ST_EMPTY),
                                                       std::memory_order_relaxed, std::memory_order_relaxed)) {
@@ -722,7 +733,7 @@ public:
                 // try to mark slot[t - 1] as private,
                 // if the cas success, we successfully marked the slot as private
                 // else the slot is stolen by consumers, nothing will happen
-                mark_as_private(t_);
+                if (t_ != 0) mark_as_private(t_);
             }
         }
 #undef mark_as_private

@@ -65,14 +65,10 @@ error=invalid_input
 value=10
 ```
 
-The enum error channel and `then` in this example deliberately use the
-no-exception configuration. With compiler exceptions enabled, `then` includes
-an exception adapter that constructs its output error from
-`std::current_exception()`, even when the application callback is `noexcept`.
-A plain enum cannot represent that exception. Use `std::exception_ptr` (the
-default error type) or an error type constructible from it for that path;
-alternatively keep this status-code core in a no-exception translation unit.
-Success-only `transform` does not add that exception adapter.
+The enum error channel also works with `noexcept` handlers in builds with
+compiler exceptions enabled. A potentially throwing `then`, `on_error`, or
+`end` handler needs an output error type that can represent `std::exception_ptr`.
+Success-only `transform` does not add an exception adapter.
 
 `-fno-exceptions` changes compiler exception support.
 `FLUX_FOUNDRY_NO_EXCEPTION_STRICT=1` enables the library's strict no-exception

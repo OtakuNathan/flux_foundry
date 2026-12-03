@@ -6,6 +6,8 @@
 #include <vector>
 #include <stdexcept>
 #include <cstdlib>
+#include <algorithm>
+#include <array>
 
 #include "../base/traits.h"
 #include "../memory/flat_storage.h"
@@ -75,8 +77,11 @@ public:
         return instance;
     }
 
-    ~hp_mgr() noexcept { 
-        sweep_and_reclaim_impl(); 
+    ~hp_mgr() noexcept {
+        tls_state().exited = true;
+        // An orphan's deleter may in turn retire another object. Drain those
+        // publications too, but do not spin on hazards that remain protected.
+        while (!sweep_and_reclaim_impl() && orphans.load(std::memory_order_acquire)) {}
     }
 
     hazard_record slots[MAX_SLOT];
@@ -85,6 +90,8 @@ public:
     bool sweep_and_reclaim_impl() noexcept {
         using std::swap;
         retire_list* orphans_ = this->orphans.exchange(nullptr, std::memory_order_acq_rel);
+        if (!orphans_) return false;
+        const auto hazards = snapshot_hazards();
         retire_list **it = &orphans_, *p = *it;
         
         for (; p;) {
@@ -92,7 +99,7 @@ public:
             auto count = records.size();
             for (size_t i = 0; i < count;) {
                 auto& record = records[i];
-                if (is_hazard(record.p.first())) {
+                if (hazards.contains(record.p.first())) {
                     ++i;
                 } else {
                     record.p.second()(record.p.first());
@@ -119,6 +126,27 @@ public:
         return orphans_;
     }
 
+    struct hp_owner;
+    struct local_state {
+        hp_owner* owner;
+        retire_list* exiting_list;
+        bool exited;
+    };
+
+    static local_state& tls_state() noexcept {
+        // Trivially destructible: late TLS callbacks must not touch a dead owner.
+        static thread_local local_state state{};
+        return state;
+    }
+
+    void publish_orphan(retire_list* list) noexcept {
+        list->next = orphans.load(std::memory_order_acquire);
+        for (backoff_strategy<> backoff;
+             !orphans.compare_exchange_weak(list->next, list,
+                 std::memory_order_acq_rel, std::memory_order_acquire);
+             backoff.yield()) {}
+    }
+
     struct hp_owner {
         hazard_record *my_slots[HP_PER_THREAD];
         retire_list    *list;
@@ -134,6 +162,7 @@ public:
             // initialization.  The resulting destruction order keeps the manager
             // alive while the owner releases cached slots at thread exit.
             (void)instance();
+            tls_state().owner = this;
         }
 
         hp_owner(const hp_owner&) = delete;
@@ -142,6 +171,10 @@ public:
         hp_owner& operator=(hp_owner&&) noexcept  = delete;
 
         ~hp_owner() noexcept {
+            auto& local = tls_state();
+            local.owner = nullptr;
+            local.exited = true;
+            local.exiting_list = list;
             for (size_t i = 0; i < HP_PER_THREAD; ++i) {
                 if (my_slots[i]) {
                     my_slots[i]->ptr.store(nullptr, std::memory_order_release);
@@ -153,26 +186,24 @@ public:
                 }
             }
             sweep_and_reclaim();
+            local.exiting_list = nullptr;
             if (list->retired.empty()) {
                 delete list;
             } else {
-                auto &mgr = instance();
-                list->next = mgr.orphans.load(std::memory_order_acquire);
-                for (backoff_strategy<> backoff;
-                    !mgr.orphans.compare_exchange_weak(list->next, list,
-                        std::memory_order_acq_rel, std::memory_order_acquire);
-                    backoff.yield());
+                instance().publish_orphan(list);
             }
         }
 
         void sweep_and_reclaim() noexcept {
             auto& records = list->retired;
+            if (sweeping || records.empty()) return;
             const size_t batch_count = records.size();
+            const auto hazards = instance().snapshot_hazards();
             size_t survivor_count = 0;
             sweeping = true;
 
             for (size_t i = 0; i < batch_count; ++i) {
-                if (hp_mgr::is_hazard(records[i].p.first())) {
+                if (hazards.contains(records[i].p.first())) {
                     if (survivor_count != i) {
                         records[survivor_count] = std::move(records[i]);
                     }
@@ -239,6 +270,7 @@ public:
         noexcept
 #endif
     {
+        if (tls_state().exited) return nullptr;
         return hp_owner::get_tls_owner().acquire_slot();
     }
 
@@ -265,42 +297,56 @@ public:
 
         if (!p) return;
 
-        auto& owner = hp_owner::get_tls_owner();
-
-        if (!(++owner.retire_count % (RETIRE_BATCH >> 1)) && !owner.sweeping) {
-            owner.sweep_and_reclaim();
-            if (owner.list->retired.empty()) {
-                hp_mgr::instance().sweep_and_reclaim_impl();
-            }
+        auto& local = tls_state();
+        if (local.exiting_list) {
+            local.exiting_list->retired.emplace_back(p, erased_deleter_type(std::move(deleter)));
+            return;
+        }
+        if (local.exited) {
+            auto* orphan = new retire_list;
+            orphan->retired.emplace_back(p, erased_deleter_type(std::move(deleter)));
+            instance().publish_orphan(orphan);
+            return;
         }
 
-        if (!is_hazard(p)) {
-            deleter(p);
-        } else {
-            auto& vec = owner.list->retired;
-            if (vec.size() == vec.capacity()) {
-                size_t new_cap = vec.capacity() == 0 ? RETIRE_BATCH : vec.capacity() * 2;
-                vec.reserve(new_cap);
-            }
-            vec.emplace_back(p, erased_deleter_type(std::move(deleter)));
+        auto& owner = hp_owner::get_tls_owner();
+        owner.list->retired.emplace_back(p, erased_deleter_type(std::move(deleter)));
+        if (++owner.retire_count % RETIRE_BATCH == 0 && !owner.sweeping) {
+            owner.sweep_and_reclaim();
+            instance().sweep_and_reclaim_impl();
         }
     }
 
-    static bool is_hazard(const void* ptr) noexcept {
-        // Establish a StoreLoad barrier against a prior release unlink of ptr
-        // before scanning hazard slots, pairing with protect()'s seq_cst store
-        // and re-check load.
+    struct hazard_snapshot {
+        std::array<const void*, MAX_SLOT> pointers;
+        size_t count;
+        bool contains(const void* p) const noexcept {
+            return std::find(pointers.data(), pointers.data() + count, p) != pointers.data() + count;
+        }
+    };
+
+    hazard_snapshot snapshot_hazards() const noexcept {
+        // One StoreLoad barrier for the entire batch. As with the single-pointer
+        // scan, protect() publishes and rechecks in the seq_cst total order.
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        auto& self = instance();
-        for (size_t i = 0; i < MAX_SLOT; ++i) {
-            // seq_cst: must observe the same global total order as protect()'s
-            // slot->store, otherwise the reclaimer could miss a just-published
-            // hazard and delete the pointer.
-            if (self.slots[i].ptr.load(std::memory_order_seq_cst) == ptr) {
-                return true;
+        hazard_snapshot hazards{};
+        for (const auto& slot : slots) {
+            if (auto* p = slot.ptr.load(std::memory_order_seq_cst)) {
+                hazards.pointers[hazards.count++] = p;
             }
         }
-        return false;
+        return hazards;
+    }
+
+    static bool sweep_current_thread() noexcept {
+        auto* owner = tls_state().owner;
+        if (owner && !owner->sweeping) {
+            owner->sweep_and_reclaim();
+        }
+        auto& manager = instance();
+        const bool orphans_remain = manager.sweep_and_reclaim_impl();
+        return orphans_remain || manager.orphans.load(std::memory_order_acquire) ||
+            (owner && !owner->list->retired.empty());
     }
 };
 
@@ -382,6 +428,8 @@ public:
         if (slot) slot->ptr.store(nullptr, std::memory_order_release);
     }
 
+    // Reclamation is batched. A custom deleter and anything it references
+    // must remain valid until reclamation, which may run on another thread.
     template <typename T>
     static void retire(T* p) {
         detail::hp_mgr::retire(p, [](T* _p) noexcept { 
@@ -395,7 +443,7 @@ public:
     }
     
     static bool sweep_and_reclaim() noexcept {
-        return detail::hp_mgr::instance().sweep_and_reclaim_impl();
+        return detail::hp_mgr::sweep_current_thread();
     }
 };
 

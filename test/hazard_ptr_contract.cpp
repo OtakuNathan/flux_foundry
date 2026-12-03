@@ -128,6 +128,23 @@ int main() {
         flux_foundry::hazard_ptr::retire(new counted_node{&dummy_destroyed});
     }
 
+    // First sweep may leave a child appended by the parent's deleter.
+    while (flux_foundry::hazard_ptr::sweep_and_reclaim()) {}
+
+    int exiting_parent_destroyed = 0, exiting_child_destroyed = 0;
+    std::thread exiting([&] {
+        auto* child = new counted_node{&exiting_child_destroyed};
+        flux_foundry::hazard_ptr::retire(new counted_node{&exiting_parent_destroyed},
+            [child](counted_node* p) noexcept {
+                flux_foundry::hazard_ptr::retire(child);
+                delete p;
+            });
+    });
+    exiting.join();
+    if (exiting_parent_destroyed != 1) return 1;
+    while (flux_foundry::hazard_ptr::sweep_and_reclaim()) {}
+    if (exiting_child_destroyed != 1) return 1;
+
     int null_deleter_calls = 0;
     flux_foundry::hazard_ptr::retire(
         static_cast<counted_node*>(nullptr),

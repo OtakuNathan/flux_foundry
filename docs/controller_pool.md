@@ -20,8 +20,11 @@ application allocator with the `lite_ptr` allocator interface:
 `allocate(alignment, bytes)` and `deallocate(pointer)`. Its allocator copy is
 stored in the control block, so any referenced allocator resource must outlive
 all controller handles. Allocation failure follows `lite_ptr`: exceptions are
-reported when enabled; no-exception construction can produce an empty handle,
-which should be checked with `runner.get_controller()` before starting work.
+reported when supported by the compiler; otherwise construction can produce
+an empty handle. Starting a cancellation-capable runner returns `false` if
+there is no blueprint or no controller (including lazy allocation failure
+without compiler exceptions). No receiver is invoked in that case. `true`
+means the run started, not that the flow succeeded.
 
 `pooled_controller_allocator<Cache, Routes>` is an optional exact-layout policy
 for `lite_ptr<flow_controller, ..., pooled_controller_allocator<...>>`. It is

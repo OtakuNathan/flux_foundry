@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <exception>
+#include <type_traits>
+#include "../base/traits.h"
 
 namespace flux_foundry {
 namespace flow_impl {
@@ -17,6 +20,31 @@ namespace flow_impl {
 #else
     static constexpr size_t MAX_ZIP_N = 2;
 #endif
+
+    template <typename R, typename Assign>
+    void store_aggregate_result(R&, Assign assign, std::false_type) noexcept {
+        assign();
+    }
+
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+    template <typename R, typename Assign>
+    void store_aggregate_result(R& result, Assign assign, std::true_type) noexcept {
+        try {
+            assign();
+        } catch (...) {
+            result.emplace_error(std::current_exception());
+        }
+    }
+#endif
+
+    template <typename R, typename Assign>
+    void store_aggregate_result(R& result, Assign assign) noexcept {
+        using capture = std::integral_constant<bool, FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS &&
+            std::is_constructible<R, in_place_index<1>, std::exception_ptr>::value && !noexcept(assign())>;
+        static_assert(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS || capture::value || noexcept(assign()),
+            "Potentially throwing aggregate result storage requires an error type constructible from std::exception_ptr.");
+        store_aggregate_result(result, assign, capture{});
+    }
 }
 
 enum class cancel_kind {

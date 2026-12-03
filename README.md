@@ -507,8 +507,9 @@ available and check the handle before recovering.
 
 In exception builds the hook can return a `std::exception_ptr` to a user
 exception containing the same handle. A matching `catch_exception<T>` receives
-the exception by const reference. Const-callable recovery handlers work in a
-borrowed `constexpr` blueprint.
+the exception by const reference. An empty or non-matching `std::exception_ptr`
+passes through as an error without invoking the handler. Const-callable
+recovery handlers work in a borrowed `constexpr` blueprint.
 
 ### Fork pattern (template reference)
 

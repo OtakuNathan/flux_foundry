@@ -2,6 +2,7 @@
 #define FLUX_FOUNDRY_EXTERNAL_ASYNC_AWAITABLE_H
 
 #include <cstddef>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -138,6 +139,7 @@ struct external_async_awaitable final :
         "void external_async_operator_t::free_result(typename external_async_operator_t::result_t) noexcept;\n"
         "which is used to free the result of the external async operation.\n");
 
+    using forward_input_error = void;
     using async_result_type = result_t<
         std::unique_ptr<
             std::remove_pointer_t<typename external_async_operator_t::result_t>,
@@ -168,37 +170,27 @@ struct external_async_awaitable final :
     std::atomic_flag not_ready = ATOMIC_FLAG_INIT;
     context_t ctx{};
 
-#if !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
     bool initialized = false;
-#endif
 
-    template<typename param_t>
-    explicit external_async_awaitable(param_t&& param)
-#if !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-        noexcept
-#endif
+    // The factory forwards an upstream error before any context is initialized.
+    template<typename Input, typename E,
+        std::enable_if_t<std::is_nothrow_constructible<external_async_error_t, E&&>::value, int> = 0>
+    explicit external_async_awaitable(result_t<Input, E>&& param) noexcept(
+        !FLUX_FOUNDRY_HAS_EXCEPTIONS || !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS)
     {
         not_ready.test_and_set(std::memory_order_relaxed);
-        static_assert(detail::context_init_ctx_prob_v<
-                external_async_operator_t,
-                typename std::decay_t<param_t>::value_type*>,
-            "there should be static function whose signature is like:"
-            "int external_async_operator_t::init_ctx(typename external_async_operator_t::context_t*, typename std::decay_t<param_t>::value_type*) noexcept;\n"
-            "which is used to initialize the context struct.\n");
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-        UNLIKELY_IF(param.has_error() || external_async_operator_t::init_ctx(&ctx, std::addressof(param.value()))) {
+        static_assert(detail::context_init_ctx_prob_v<external_async_operator_t, Input*>,
+            "external async operation must provide int init_ctx(context_t*, Input*) noexcept.");
+        if (param.has_error()) return;
+        initialized = external_async_operator_t::init_ctx(&ctx, std::addressof(param.value())) == 0;
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS && FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+        UNLIKELY_IF(!initialized) {
             throw std::runtime_error("error occurred when initializing external async operation context");
         }
-#else
-        initialized = param.has_value() && external_async_operator_t::init_ctx(&ctx, std::addressof(param.value())) == 0;
 #endif
     }
 
-#if !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-    bool available() noexcept {
-        return initialized;
-    }
-#endif
+    bool available() const noexcept { return initialized; }
 
     external_async_awaitable(const external_async_awaitable&) = delete;
     external_async_awaitable& operator=(const external_async_awaitable&) = delete;
@@ -206,12 +198,7 @@ struct external_async_awaitable final :
     external_async_awaitable& operator=(external_async_awaitable&&) = delete;
 
     ~external_async_awaitable() noexcept {
-#if !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-        if (initialized)
-#endif
-        {
-            external_async_operator_t::destroy_ctx(&ctx);
-        }
+        if (initialized) external_async_operator_t::destroy_ctx(&ctx);
     }
 
     static void on_complete(external_async_callback_param_t param) noexcept {
@@ -239,6 +226,7 @@ struct external_async_awaitable final :
     }
 
     int submit() noexcept {
+        if (!initialized) return -EINVAL;
         not_ready.clear(std::memory_order_release);
         return external_async_operator_t::submit(&ctx, on_complete, this);
     }

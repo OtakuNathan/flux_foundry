@@ -53,6 +53,18 @@ struct async_any_failed_error<std::error_code> {
 
 using namespace flux_foundry;
 
+struct wrapped_external_error {
+    extension::external_async_error_t cause;
+    operator extension::external_async_error_t() const noexcept { return cause; }
+};
+
+template<>
+struct flux_foundry::cancel_error<wrapped_external_error> {
+    static wrapped_external_error make(cancel_kind kind) noexcept {
+        return {cancel_error<extension::external_async_error_t>::make(kind)};
+    }
+};
+
 namespace {
 
 using err_t = extension::external_async_error_t;
@@ -237,7 +249,12 @@ int test_cuda_init_fail_path() {
     check(obs.called, "external_async init_fail called", failed);
     check(!obs.has_value, "external_async init_fail has error", failed);
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-    check(has_logic_error_message(obs.err, "error occurred when initializing external async operation context"),
+    check(has_logic_error_message(obs.err,
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+        "error occurred when initializing external async operation context"),
+#else
+        "failed to create awaitable"),
+#endif
           "external_async init_fail error type", failed);
 #else
     check(obs.err.value() == 1003, "external_async init_fail awaitable_creating_error", failed);
@@ -281,6 +298,46 @@ int test_cuda_submit_fail_path() {
     return failed;
 }
 
+int test_input_error() {
+    mock_cuda_op::reset();
+    run_observer obs;
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+    auto original = std::make_exception_ptr(std::logic_error("upstream error"));
+#else
+    auto original = std::make_error_code(std::errc::invalid_argument);
+#endif
+    auto bp = make_blueprint<int, err_t>() | await_external_async<mock_cuda_op>() | end();
+    auto runner = make_fast_runner_view(bp, payload_receiver{&obs});
+    runner(result_t<int, err_t>(error_tag, original));
+    int failed = 0;
+    check(obs.called && !obs.has_value && obs.err == original, "external_async preserves upstream error", failed);
+    check(mock_cuda_op::init_count == 0 && mock_cuda_op::submit_count == 0 && mock_cuda_op::destroy_count == 0,
+          "upstream error skips external context lifecycle", failed);
+    return failed;
+}
+
+int test_convertible_input_error() {
+    mock_cuda_op::reset();
+    auto bp = make_blueprint<int, wrapped_external_error>() | await_external_async<mock_cuda_op>() | end();
+    run_observer success, failure;
+    make_runner_view(bp, payload_receiver{&success})(41);
+    int failed = 0;
+    check(success.called && success.has_value && success.value == 42, "convertible channel accepts upstream values", failed);
+
+    mock_cuda_op::reset();
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+    auto original = std::make_exception_ptr(std::logic_error("wrapped upstream error"));
+#else
+    auto original = std::make_error_code(std::errc::invalid_argument);
+#endif
+    make_runner_view(bp, payload_receiver{&failure})(result_t<int, wrapped_external_error>(error_tag,
+        wrapped_external_error{original}));
+    check(failure.called && !failure.has_value && failure.err == original, "convertible channel preserves upstream error", failed);
+    check(mock_cuda_op::init_count == 0 && mock_cuda_op::submit_count == 0 && mock_cuda_op::destroy_count == 0,
+          "convertible error skips external context lifecycle", failed);
+    return failed;
+}
+
 } // namespace
 
 int main() {
@@ -288,6 +345,8 @@ int main() {
     failed += test_cuda_success_path();
     failed += test_cuda_init_fail_path();
     failed += test_cuda_submit_fail_path();
+    failed += test_input_error();
+    failed += test_convertible_input_error();
     if (failed != 0) {
         std::printf("[FAIL] external_async_awaitable_probe failures=%d\n", failed);
         return 1;

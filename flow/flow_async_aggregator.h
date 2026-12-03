@@ -152,15 +152,9 @@ namespace detail {
                 Awaitable *owner_raw = owner.get();
                 auto &state = owner_raw->state_;
                 value_type &e = get<I>(state.data);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                try {
-#endif
+                flow_impl::store_aggregate_result(e, [&]() noexcept(noexcept(e = std::move(data_))) {
                     e = std::move(data_);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                } catch (...) {
-                    e.emplace_error(std::current_exception());
-                }
-#endif
+                });
                 UNLIKELY_IF (e.has_error()) {
                     for (size_t i = 0; i < sizeof...(Ts); ++i) {
                         state.controllers[i].cancel(true);
@@ -280,7 +274,7 @@ namespace detail {
             using swallow = int[];
             (void) swallow{
                     0,
-                    (ok && ((ok = !launch<idx>()) && (state_.failed.get().load(std::memory_order_relaxed) == N)), 0)...
+                    (ok && (ok = !launch<idx>()), 0)...
             };
             return ok ? 0 : -1;
         }
@@ -383,15 +377,9 @@ namespace detail {
                 Awaitable *owner_raw = owner.get();
                 auto &state = owner_raw->state_;
                 value_type &e = get<I>(state.data);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                try {
-#endif
+                flow_impl::store_aggregate_result(e, [&]() noexcept(noexcept(e = std::move(data_))) {
                     e = std::move(data_);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                } catch (...) {
-                    e.emplace_error(std::current_exception());
-                }
-#endif
+                });
                 UNLIKELY_IF (e.has_error()) {
                     size_t exp = sizeof...(Ts);
                     state.failed.get().compare_exchange_strong(exp, I, std::memory_order_acq_rel,
@@ -492,7 +480,7 @@ namespace detail {
             using swallow = int[];
             (void) swallow{
                     0,
-                    (ok && ((ok = !launch<idx>()) && (state_.failed.get().load(std::memory_order_relaxed) == N)), 0)...
+                    (ok && (ok = !launch<idx>()), 0)...
             };
             return ok ? 0 : -1;
         }
@@ -597,15 +585,9 @@ namespace detail {
                 auto *owner_raw = owner.get();
                 auto &state = owner_raw->state_;
                 value_type &e = get<I>(state.data);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                try {
-#endif
+                flow_impl::store_aggregate_result(e, [&]() noexcept(noexcept(e = std::move(data_))) {
                     e = std::move(data_);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                } catch (...) {
-                    e.emplace_error(std::current_exception());
-                }
-#endif
+                });
                 bool i_won = false;
                 LIKELY_IF (e.has_value()) {
                     auto expected = sizeof...(Ts);
@@ -652,7 +634,7 @@ namespace detail {
         padded_t<std::atomic<size_t>, CACHE_LINE_SIZE> winner;
 
         flow_when_any_fast_state() noexcept
-                : data{Ts(error_tag, typename Ts::error_type{})...}, fired(0), winner(-1) {
+                : data{Ts(error_tag, typename Ts::error_type{})...}, fired(0), winner(sizeof...(Ts)) {
         }
 
         struct result_delegate {
@@ -695,15 +677,9 @@ namespace detail {
                 auto &state = owner_raw->state_;
                 value_type &e = get<I>(state.data);
                 bool i_won = false;
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                try {
-#endif
+                flow_impl::store_aggregate_result(e, [&]() noexcept(noexcept(e = std::move(data_))) {
                     e = std::move(data_);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                } catch (...) {
-                    e.emplace_error(std::current_exception());
-                }
-#endif
+                });
                 LIKELY_IF (e.has_value()) {
                     auto expected = sizeof...(Ts);
                     LIKELY_IF (state.winner.get().compare_exchange_strong(expected, I,

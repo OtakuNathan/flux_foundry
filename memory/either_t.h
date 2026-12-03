@@ -953,7 +953,7 @@ namespace flux_foundry {
 		using base::base;
 		using opu = typename base::opu;
 
-		void emplace_first() {
+		void emplace_first() noexcept(std::is_nothrow_destructible<U>::value) {
 			if (this->has_first()) {
 				return;
 			}
@@ -1148,7 +1148,9 @@ namespace flux_foundry {
     // copy assign policy
 	template <typename T, typename U,
 		bool = disjunction_v<std::is_void<T>, can_strong_replace<T>>,
-		bool = conjunction_v<std::is_trivially_copy_assignable<T>, std::is_trivially_copy_assignable<U>>>
+		bool = conjunction_v<std::is_trivially_copy_assignable<T>, std::is_trivially_copy_assignable<U>,
+            std::is_trivially_copy_constructible<T>, std::is_trivially_copy_constructible<U>,
+            std::is_trivially_destructible<T>, std::is_trivially_destructible<U>>>
 	struct TS_EMPTY_BASES either_storage_copy_assign_base : either_storage_move_construct_base <T, U> {
         using either_storage_move_construct_base<T, U>::either_storage_move_construct_base;
     };
@@ -1171,7 +1173,9 @@ namespace flux_foundry {
     // move assign policy
     template <typename T, typename U,
 		bool = disjunction_v<std::is_void<T>, can_strong_replace<T>>,
-	    bool = conjunction_v<std::is_trivially_move_assignable<T>, std::is_trivially_move_assignable<U>> >
+	    bool = conjunction_v<std::is_trivially_move_assignable<T>, std::is_trivially_move_assignable<U>,
+            std::is_trivially_move_constructible<T>, std::is_trivially_move_constructible<U>,
+            std::is_trivially_destructible<T>, std::is_trivially_destructible<U>>>
     struct TS_EMPTY_BASES either_storage_move_assign_base : either_storage_copy_assign_base<T, U> {
 	    using either_storage_copy_assign_base<T, U>::either_storage_copy_assign_base;
     };
@@ -1304,9 +1308,9 @@ namespace flux_foundry {
 
 		either_t() = delete;
 		either_t(const either_t &) = default;
-		either_t(either_t &&) noexcept = default;
+		either_t(either_t &&) = default;
 		either_t &operator=(const either_t &) = default;
-		either_t &operator=(either_t &&) noexcept = default;
+		either_t &operator=(either_t &&) = default;
 		~either_t() = default;
 
 		template <typename T_, typename U_,
@@ -1440,7 +1444,7 @@ namespace flux_foundry {
 				std::is_nothrow_copy_constructible<T_>
 #endif
 		>>* = nullptr>
-		either_t& operator=(std::add_lvalue_reference_t<std::decay_t<const T_>> t)
+		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<T_>> t)
 			noexcept(noexcept(std::declval<either_t&>().emplace_first(std::declval<const std::decay_t<T_>&>()))) {
 			this->emplace_first(t);
 			return *this;
@@ -1479,7 +1483,7 @@ namespace flux_foundry {
 #endif
 
 		template <typename U_ = U, std::enable_if_t<std::is_nothrow_copy_constructible<U_>::value>* = nullptr>
-		either_t& operator=(std::add_lvalue_reference_t<std::decay_t<const U_>> u) noexcept {
+		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u) noexcept {
 			using opt = typename base::opt;
 			using opu = typename base::opu;
 			if (!this->has_first()) {
@@ -1496,7 +1500,7 @@ namespace flux_foundry {
 		template <typename U_ = U, std::enable_if_t<conjunction_v<
 			std::is_copy_constructible<U_>,
 			negation<std::is_nothrow_copy_constructible<U_>>>>* = nullptr>
-		either_t& operator=(std::add_lvalue_reference_t<std::decay_t<const U_>> u) {
+		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u) {
 			using opt = typename base::opt;
 			using opu = typename base::opu;
 			U tmp(u);
@@ -1645,9 +1649,9 @@ namespace flux_foundry {
 
 		either_t() = delete;
 		either_t(const either_t &) = default;
-		either_t(either_t &&) noexcept = default;
+		either_t(either_t &&) = default;
 		either_t &operator=(const either_t &) = default;
-		either_t &operator=(either_t &&) noexcept = default;
+		either_t &operator=(either_t &&) = default;
 		~either_t() = default;
 
 		template <typename U_,
@@ -1664,11 +1668,11 @@ namespace flux_foundry {
 			using opu = typename base::opu;
 
 			if (rhs.has_first()) {
-                static_cast<base*>(this)->_state = either_state::first;
+                this->_state = either_state::first;
 			} else {
-				opu::construct_at(std::addressof(static_cast<base*>(this)->_data.second),
+				opu::construct_at(std::addressof(this->_data.second),
 					std::move(rhs.get_second()));
-                static_cast<base*>(this)->_state = either_state::second;
+                this->_state = either_state::second;
 			}
 		}
 
@@ -1685,10 +1689,10 @@ namespace flux_foundry {
 			noexcept(std::is_nothrow_constructible<U, const U_&>::value) {
 			using opu = typename base::opu;
 			if (rhs.has_first()) {
-                static_cast<base*>(this)->_state = either_state::first;
+                this->_state = either_state::first;
 			} else {
-				opu::construct_at(std::addressof(static_cast<base*>(this)->_data.second), rhs.get_second());
-                static_cast<base*>(this)->_state = either_state::second;
+				opu::construct_at(std::addressof(this->_data.second), rhs.get_second());
+                this->_state = either_state::second;
 			}
 		}
 
@@ -1702,8 +1706,9 @@ namespace flux_foundry {
 #endif
 		>>>
 		either_t& operator=(either_t<void, U_>&& rhs)
-			noexcept(noexcept(std::declval<base&>().assign(std::move(rhs)))) {
-			this->assign(std::move(rhs));
+			noexcept(noexcept(this->emplace_first()) && noexcept(this->emplace_second(std::move(rhs).get_second()))) {
+			if (rhs.has_first()) this->emplace_first();
+			else this->emplace_second(std::move(rhs).get_second());
 			return *this;
 		}
 
@@ -1717,8 +1722,9 @@ namespace flux_foundry {
 #endif
 		>>>
 		either_t& operator=(const either_t<void, U_>& rhs)
-			noexcept(noexcept(std::declval<base&>().assign(rhs))) {
-			this->assign(rhs);
+			noexcept(noexcept(this->emplace_first()) && noexcept(this->emplace_second(rhs.get_second()))) {
+			if (rhs.has_first()) this->emplace_first();
+			else this->emplace_second(rhs.get_second());
 			return *this;
 		}
 
@@ -1748,7 +1754,7 @@ namespace flux_foundry {
 		}
 
 		template <typename U_ = U, std::enable_if_t<std::is_nothrow_copy_constructible<U_>::value>* = nullptr>
-		either_t& operator=(std::add_lvalue_reference_t<std::decay_t<const U_>> u) noexcept {
+		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u) noexcept {
 			using opu = typename base::opu;
 			if (!this->has_first()) {
 				opu::emplace_at(std::addressof(this->_data.second), u);

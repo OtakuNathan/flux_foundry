@@ -29,7 +29,12 @@ the default error type is `std::exception_ptr`; native errno failures become
 `std::system_error`. Without exceptions it is `std::error_code`; supply FF's
 normal error-hook specializations as described by the existing flow contracts.
 Other error types need a `extension::detail::io_error<E>` specialization as
-well as FF's error hooks and exception conversion requirements.
+well as FF's error hooks and exception conversion requirements. When an
+upstream result already contains an error of the attachment's error type,
+FF forwards that exact error without constructing an operation or touching
+its backend. `await_external_async` also accepts upstream error types that
+can construct its fixed error type without throwing, forwarding the converted
+error without initializing the external context.
 
 ## io_uring: attach, stage SQEs, route CQEs
 

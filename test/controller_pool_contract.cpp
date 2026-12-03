@@ -51,8 +51,7 @@ bool allocation_failure() {
 #else
     auto runner = make_runner(std::allocator_arg, failing_allocator{&attempts}, shared, receiver{&value});
     if (runner.get_controller()) return false;
-    runner(41);
-    return attempts == 1 && value == 99;
+    return !runner(41) && attempts == 1 && value == 99;
 #endif
 }
 

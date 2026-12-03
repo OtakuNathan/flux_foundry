@@ -9,6 +9,7 @@
 #include "../memory/aligned_alloc.h"
 #include "../memory/result_t.h"
 #include "flow_blueprint.h"
+#include "flow_def.h"
 
 /**
  * flow_aggregator: Lock-free result aggregator for fork/join patterns
@@ -52,7 +53,10 @@ namespace flux_foundry {
             std::atomic<slot_state> slot_ready[N];
             storage_t val;
 
-            Data() : ready_count { 0 }, val { Ts(error_tag, typename Ts::error_type {})... } {
+            Data() noexcept(conjunction_v<std::is_nothrow_default_constructible<typename Ts::error_type>...,
+                std::is_nothrow_constructible<Ts, decltype(error_tag), typename Ts::error_type>...,
+                std::is_nothrow_move_constructible<Ts>...>)
+                : ready_count{0}, val{Ts(error_tag, typename Ts::error_type{})...} {
                 for (size_t i = 0; i < N; ++i) {
                     slot_ready[i].store(slot_state::empty, std::memory_order_relaxed);
                 }
@@ -94,15 +98,9 @@ namespace flux_foundry {
                 }
 
                 elem_type& e = get<I>(data->val);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                try {
-#endif
+                flow_impl::store_aggregate_result(e, [&]() noexcept(noexcept(e = elem_type(std::forward<Us>(args)...))) {
                     e = elem_type(std::forward<Us>(args)...);
-#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-                } catch (...) {
-                    e.emplace_error(std::current_exception());
-                }
-#endif
+                });
 
                 data->slot_ready[I].store(slot_state::full, std::memory_order_release);
                 data->ready_count.fetch_add(1, std::memory_order_release);
@@ -112,9 +110,8 @@ namespace flux_foundry {
         
         flow_aggregator() : 
             data(Data::make_shared()) {
-#if !FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
-            assert(data && "failed to allocate aggregator data.");
-#endif
+            // Construction has no empty state. Keep allocation failure fatal in release builds too.
+            if (!data) std::abort();
         }
 
         flow_aggregator(const flow_aggregator&) = default;

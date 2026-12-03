@@ -9,6 +9,7 @@
 #include <cassert>
 #include <new>
 #include <memory>
+#include <functional>
 
 #include "../base/inplace_base.h"
 #include "flat_storage.h"
@@ -307,7 +308,7 @@ namespace flux_foundry {
 
     template <typename T, typename F, size_t align, typename A>
     bool operator<(const lite_ptr<T, F, align, A>& lhs, const lite_ptr<T, F, align, A>& rhs) noexcept {
-        return lhs.get() < rhs.get();
+        return std::less<T*>{}(lhs.get(), rhs.get());
     }
 
     template <typename T, typename F, size_t align, typename A>

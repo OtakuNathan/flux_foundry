@@ -17,7 +17,9 @@ namespace flux_foundry {
             static auto detect(...) -> std::false_type;
 
             template <typename U>
-            static auto detect(int) -> decltype(std::declval<U>().forward(std::declval<P>()), std::true_type{});
+            static auto detect(int) -> conjunction<
+                std::is_same<void, decltype(std::declval<U&>().forward(std::declval<P>()))>,
+                std::integral_constant<bool, noexcept(std::declval<U&>().forward(std::declval<P>()))>>;
 
             static constexpr bool value = decltype(detect<T>(0))::value;
         };

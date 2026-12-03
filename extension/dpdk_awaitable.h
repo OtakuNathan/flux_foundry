@@ -192,10 +192,11 @@ struct dpdk_rx_awaitable final
     : awaitable_base<dpdk_rx_awaitable<Capacity, E, Api>, dpdk_packet_batch<Capacity, Api>, E> {
     using context_type = dpdk_rx_context<Capacity, Api>;
     using batch_type = typename context_type::batch_type;
+    using forward_input_error = void;
     using async_result_type = result_t<batch_type, E>;
     static_assert(detail::io_error_prob<E>::value,
         "I/O awaitable requirement: specialize extension::detail::io_error<E> with static E make(int) noexcept.");
-    explicit dpdk_rx_awaitable(result_t<context_type*, E>&& input) noexcept : context(input.value()) {}
+    explicit dpdk_rx_awaitable(result_t<context_type*, E>&& input) noexcept : context(input.has_value() ? input.value() : nullptr) {}
     bool available() const noexcept { return context != nullptr; }
     int submit() noexcept {
         if (!available()) return -EINVAL;
@@ -228,10 +229,11 @@ struct dpdk_rx_fast_awaitable final
     : fast_awaitable_base<dpdk_rx_fast_awaitable<Capacity, E, Api>, dpdk_packet_batch<Capacity, Api>, E> {
     using context_type = dpdk_rx_context<Capacity, Api>;
     using batch_type = typename context_type::batch_type;
+    using forward_input_error = void;
     using async_result_type = result_t<batch_type, E>;
     static_assert(detail::io_error_prob<E>::value,
         "I/O awaitable requirement: specialize extension::detail::io_error<E> with static E make(int) noexcept.");
-    explicit dpdk_rx_fast_awaitable(result_t<context_type*, E>&& input) noexcept : context(input.value()) {}
+    explicit dpdk_rx_fast_awaitable(result_t<context_type*, E>&& input) noexcept : context(input.has_value() ? input.value() : nullptr) {}
     bool available() const noexcept { return context != nullptr; }
     int submit() noexcept {
         return available() ? context->enqueue(&on_complete, &not_canceled, this) : -EINVAL;

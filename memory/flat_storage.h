@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <utility>
 #include <initializer_list>
+#include <tuple>
 #include <cstddef>
 
 #include "../base/inplace_base.h"
@@ -327,10 +328,8 @@ namespace flux_foundry {
             struct nth_leaf {
                 static_assert(I < sizeof...(Ts), "get<I>: index out of range");
 
-                template <size_t N, typename T>
-                static auto pick(flat_storage_leaf<T, N> &) noexcept -> flat_storage_leaf<T, N>;
-
-                using type = decltype(pick<I>(std::declval<flat_storage_base&>()));
+                // Index only our direct leaves, not leaves inherited by a nested payload.
+                using type = flat_storage_leaf<typename std::tuple_element<I, std::tuple<Ts...>>::type, I>;
             };
 
         public:

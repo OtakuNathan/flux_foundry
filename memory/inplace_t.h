@@ -88,12 +88,13 @@ namespace flux_foundry {
         > >* =
                     nullptr>
         inplace_storage_base &operator=(const inplace_storage_base<U, _len, _align> &rhs)
-            noexcept(noexcept(std::declval<inplace_storage_base&>().emplace(std::declval<T>()))) {
+            noexcept(std::is_nothrow_constructible<T, const U&>::value
+                && noexcept(std::declval<inplace_storage_base&>().emplace(std::move_if_noexcept(std::declval<T&>())))) {
             if (!rhs.has_value()) {
                 this->destroy();
             } else {
                 T tmp(rhs.get());
-                this->emplace(std::move(tmp));
+                this->emplace(std::move_if_noexcept(tmp));
             }
             return *this;
         }
@@ -107,12 +108,13 @@ namespace flux_foundry {
 #endif
             > >* = nullptr>
         inplace_storage_base &operator=(inplace_storage_base<U, _len, _align> &&rhs)
-            noexcept(noexcept(std::declval<inplace_storage_base&>().emplace(std::declval<T>()))) {
+            noexcept(std::is_nothrow_constructible<T, U&&>::value
+                && noexcept(std::declval<inplace_storage_base&>().emplace(std::move_if_noexcept(std::declval<T&>())))) {
             if (!rhs.has_value()) {
                 this->destroy();
             } else {
                 T tmp(std::move(rhs.get()));
-                this->emplace(std::move(tmp));
+                this->emplace(std::move_if_noexcept(tmp));
             }
             return *this;
         }
@@ -162,8 +164,8 @@ namespace flux_foundry {
 
         void destroy() noexcept(noexcept(std::declval<base&>().destroy())) {
             if (has_value()) {
-                static_cast<base &>(*this).destroy();
                 _has_value = false;
+                static_cast<base &>(*this).destroy();
             }
         }
 
@@ -260,27 +262,35 @@ namespace flux_foundry {
             > >* =
                     nullptr>
         inplace_storage_base &operator=(const inplace_storage_base<U, _len, _align> &rhs)
-            noexcept(std::is_nothrow_copy_constructible<T>::value
-                && noexcept(std::declval<inplace_storage_base&>().emplace(std::declval<T&&>()))) {
+            noexcept(std::is_nothrow_constructible<T, const U&>::value
+                && std::is_nothrow_destructible<T>::value
+                && noexcept(std::declval<inplace_storage_base&>().emplace(std::move_if_noexcept(std::declval<T&>())))) {
             if (!rhs.has_value()) {
                 this->destroy();
             } else {
                 T tmp(rhs.get());
-                this->emplace(std::move(tmp));
+                this->emplace(std::move_if_noexcept(tmp));
             }
             return *this;
         }
 
         template <typename U, size_t _len, size_t _align,
-            std::enable_if_t<conjunction_v<negation<std::is_same<T, U> >, std::is_constructible<T, U &&> > >* = nullptr>
+            std::enable_if_t<conjunction_v<negation<std::is_same<T, U> >,
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+                std::is_constructible<T, U&&>
+#else
+                std::is_nothrow_constructible<T, U&&>
+#endif
+            >>* = nullptr>
         inplace_storage_base &operator=(inplace_storage_base<U, _len, _align> &&rhs)
-            noexcept(std::is_nothrow_move_constructible<T>::value
-                && noexcept(std::declval<inplace_storage_base&>().emplace(std::declval<T&&>()))) {
+            noexcept(std::is_nothrow_constructible<T, U&&>::value
+                && std::is_nothrow_destructible<T>::value
+                && noexcept(std::declval<inplace_storage_base&>().emplace(std::move_if_noexcept(std::declval<T&>())))) {
             if (!rhs.has_value()) {
                 this->destroy();
             } else {
                 T tmp(std::move(rhs.get()));
-                this->emplace(std::move(tmp));
+                this->emplace(std::move_if_noexcept(tmp));
             }
             return *this;
         }
@@ -330,8 +340,8 @@ namespace flux_foundry {
 
         void destroy() noexcept(noexcept(std::declval<base&>().destroy())) {
             if (has_value()) {
-                static_cast<base &>(*this).destroy();
                 _has_value = false;
+                static_cast<base &>(*this).destroy();
             }
         }
 
@@ -342,7 +352,7 @@ namespace flux_foundry {
 
         constexpr const T &get() const & noexcept {
             assert(this->has_value() && "attempting to access non-created value");
-            return *static_cast<base &>(*this).ptr();
+            return *static_cast<const base &>(*this).ptr();
         }
 
         constexpr T &&get() && noexcept {
@@ -400,8 +410,9 @@ namespace flux_foundry {
 
     // copy assign
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T),
-        bool = std::is_copy_assignable<T>::value,
-        bool = std::is_trivially_copy_assignable<T>::value>
+        bool = std::is_copy_constructible<T>::value,
+        bool = conjunction_v<std::is_trivially_copy_assignable<T>,
+            std::is_trivially_copy_constructible<T>, std::is_trivially_destructible<T>>>
     struct TS_EMPTY_BASES inplace_storage_copy_assign_base : inplace_storage_move_construct_base<T, len, align> {
         using inplace_storage_move_construct_base<T, len, align>::inplace_storage_move_construct_base;
     };
@@ -414,13 +425,15 @@ namespace flux_foundry {
         inplace_storage_copy_assign_base(const inplace_storage_copy_assign_base &rhs) = default;
         inplace_storage_copy_assign_base(inplace_storage_copy_assign_base &&rhs) = default;
         inplace_storage_copy_assign_base &operator=(const inplace_storage_copy_assign_base &rhs)
-            noexcept(std::is_nothrow_copy_constructible<T>::value) {
+            noexcept(std::is_nothrow_copy_constructible<T>::value
+                && std::is_nothrow_destructible<T>::value
+                && noexcept(std::declval<inplace_storage_copy_assign_base&>().emplace(std::move_if_noexcept(std::declval<T&>())))) {
             if (this != &rhs) {
                 if (!rhs.has_value()) {
                     this->destroy();
                 } else {
                     T tmp(rhs.get());
-                    this->emplace(std::move(tmp));
+                    this->emplace(std::move_if_noexcept(tmp));
                 }
             }
             return *this;
@@ -431,7 +444,8 @@ namespace flux_foundry {
     // move assign
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T),
         bool = std::is_move_constructible<T>::value,
-        bool = std::is_trivially_move_assignable<T>::value>
+        bool = conjunction_v<std::is_trivially_move_assignable<T>,
+            std::is_trivially_move_constructible<T>, std::is_trivially_destructible<T>>>
     struct TS_EMPTY_BASES inplace_storage_move_assign_base : inplace_storage_copy_assign_base<T, len, align> {
         using inplace_storage_copy_assign_base<T, len, align>::inplace_storage_copy_assign_base;
     };
@@ -445,13 +459,14 @@ namespace flux_foundry {
         inplace_storage_move_assign_base(inplace_storage_move_assign_base &&rhs) = default;
         inplace_storage_move_assign_base &operator=(const inplace_storage_move_assign_base &rhs) = default;
         inplace_storage_move_assign_base &operator=(inplace_storage_move_assign_base &&rhs)
-            noexcept(std::is_nothrow_move_constructible<T>::value) {
+            noexcept(std::is_nothrow_move_constructible<T>::value
+                && std::is_nothrow_destructible<T>::value) {
             if (this != &rhs) {
                 if (!rhs.has_value()) {
                     this->destroy();
                 } else {
                     T tmp(std::move(rhs).get());
-                    this->emplace(std::move(tmp));
+                    this->emplace(std::move_if_noexcept(tmp));
                 }
             }
             return *this;
@@ -495,10 +510,10 @@ namespace flux_foundry {
         ~inplace_t() = default;
 
         inplace_t(const inplace_t &) = default;
-        inplace_t(inplace_t &&) noexcept = default;
+        inplace_t(inplace_t &&) = default;
 
         inplace_t &operator=(const inplace_t &) = default;
-        inplace_t &operator=(inplace_t &&) noexcept = default;
+        inplace_t &operator=(inplace_t &&) = default;
 
         using base::emplace;
         using base::destroy;

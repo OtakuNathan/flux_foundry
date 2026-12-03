@@ -106,16 +106,19 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::enable_if_t<conjunction_v<is_shared_ptr<OP>,
                     std::is_move_constructible<callable_t>,
+                    std::is_move_constructible<param_type>,
                     std::is_constructible<param_type, P&&...>>>* = nullptr
 #else
                 std::enable_if_t<conjunction_v<is_shared_ptr<OP>,
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P&&...>>>* = nullptr
 #endif
             >
             explicit task_impl(callable_t pmf, OP obj, P&&... args)
                 noexcept(conjunction_v<
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P &&...> >)
                 : _data{std::move(pmf), param_type{std::forward<P>(args)...}, std::move(obj)} {
                 assert(get<data_index::data_object>(_data) && get<data_index::data_callable>(_data));
@@ -125,16 +128,19 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::enable_if_t<conjunction_v<negation<is_shared_ptr<OP>>,
                     std::is_move_constructible<callable_t>,
+                    std::is_move_constructible<param_type>,
                     std::is_constructible<param_type, P&&...>>>* = nullptr
 #else
                 std::enable_if_t<conjunction_v<negation<is_shared_ptr<OP>>,
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P&&...>>>* = nullptr
 #endif
             >
             explicit task_impl(callable_t pmf, std::remove_pointer_t<obj_param_t>& obj, P&&... args)
                 noexcept(conjunction_v<
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P&&...> >) 
                 : _data{std::move(pmf), param_type{std::forward<P>(args)...}, std::addressof(obj)} {
                 assert(pmf);
@@ -144,16 +150,19 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::enable_if_t<conjunction_v<negation<is_shared_ptr<OP>>,
                     std::is_move_constructible<callable_t>,
+                    std::is_move_constructible<param_type>,
                     std::is_constructible<param_type, P&&...> >>* = nullptr
 #else
                 std::enable_if_t<conjunction_v<negation<is_shared_ptr<OP>>,
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P&&...> >>* = nullptr
 #endif
             >
             explicit task_impl(callable_t pmf, std::remove_pointer_t<obj_param_t> *obj, P &&... args)
                 noexcept(conjunction_v<
                     std::is_nothrow_move_constructible<callable_t>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P &&...> >) 
                 : _data{std::move(pmf), param_type{std::forward<P>(args)...}, obj} {
                 assert(obj && pmf);
@@ -267,17 +276,20 @@ namespace flux_foundry {
                 std::enable_if_t<conjunction_v<
                     std::is_pointer<T>,
                     std::is_move_constructible<T>,
+                    std::is_move_constructible<param_type>,
                     std::is_constructible<param_type, P&&...>>>* = nullptr
 #else
                 std::enable_if_t<conjunction_v<
                     std::is_pointer<T>,
                     std::is_nothrow_move_constructible<T>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P &&...>>>* = nullptr
 #endif
             >
-            explicit task_impl(T func, P &&... args)
-                noexcept(conjunction_v<std::is_nothrow_move_constructible<T>, std::is_nothrow_constructible<param_type,
-                    P &&...> >)
+            explicit task_impl(typename type_identity<T>::type func, P &&... args)
+                noexcept(conjunction_v<std::is_nothrow_move_constructible<T>,
+                    std::is_nothrow_move_constructible<param_type>,
+                    std::is_nothrow_constructible<param_type, P &&...>>)
                 : _data{std::move(func), param_type(std::forward<P>(args)...)} {
                 assert(func);
             }
@@ -286,17 +298,20 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
                 std::enable_if_t<conjunction_v<
                     negation<std::is_pointer<T>>,
-                    std::is_nothrow_move_constructible<T>,
-                    std::is_nothrow_constructible<param_type, P&&...>>>* = nullptr
+                    std::is_move_constructible<T>,
+                    std::is_move_constructible<param_type>,
+                    std::is_constructible<param_type, P&&...>>>* = nullptr
 #else
                 std::enable_if_t<conjunction_v<
                     negation<std::is_pointer<T>>,
                     std::is_nothrow_move_constructible<T>,
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P &&...>>>* = nullptr
 #endif
                 >
-            explicit task_impl(T func, P &&... args)
+            explicit task_impl(typename type_identity<T>::type func, P &&... args)
                 noexcept(conjunction_v<std::is_nothrow_move_constructible<T>, 
+                    std::is_nothrow_move_constructible<param_type>,
                     std::is_nothrow_constructible<param_type, P &&...> >)
                 : _data{std::move(func), param_type(std::forward<P>(args)...)} {
             }
@@ -397,7 +412,7 @@ namespace flux_foundry {
 
     template<typename Callable, typename... Args>
     void swap(task<Callable, Args...> &lhs, task<Callable, Args...> &rhs)
-        noexcept(noexcept(std::declval<task<Callable, Args...>&>().swap(std::declval<task<Callable, Args...>&>))) {
+        noexcept(noexcept(std::declval<task<Callable, Args...>&>().swap(std::declval<task<Callable, Args...>&>()))) {
         lhs.swap(rhs);
     }
 

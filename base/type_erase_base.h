@@ -4,6 +4,7 @@
 #include <new>
 #include <cstring>
 #include <stdexcept>
+#include <cstdlib>
 #include "inplace_base.h"
 #include "../memory/pooling.h"
 
@@ -335,8 +336,14 @@ namespace flux_foundry {
             detail::can_enable_sbo<T, buf_size, align>>>* = nullptr>
         void emplace(Args &&... args) noexcept {
             static_assert(align >= alignof(T), "SBO placement-new requires buffer alignment >= alignof(T)");
-            this->clear();
-            new (data_) T(std::forward<Args>(args)...);
+            // Construct before clearing when arguments may refer to the old payload.
+            if (this->manager_) {
+                T tmp(std::forward<Args>(args)...);
+                this->clear();
+                new (data_) T(std::move(tmp));
+            } else {
+                new (data_) T(std::forward<Args>(args)...);
+            }
             auto derived_ = static_cast<derived*>(this);
             derived_->template do_customize<T, true>();
             assert(this->manager_ != nullptr && "Derived class failed to set manager in do_customize!");
@@ -378,7 +385,8 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
                 throw std::bad_alloc();
 #else
-                return;
+                // emplace has no failure return; never silently retain the old target.
+                std::abort();
 #endif
             }
 

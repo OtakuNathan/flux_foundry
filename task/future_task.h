@@ -59,7 +59,7 @@ namespace future_task_detail {
             std::is_nothrow_move_constructible<std::promise<result_type>>>)
             : base(std::move(static_cast<base&>(other)))
             , promise_(std::move(other.promise_))
-            , fired_(other.fired_.load(std::memory_order_relaxed)) {
+            , fired_(other.fired_.exchange(true, std::memory_order_relaxed)) {
         }
 
         future_task_impl& operator=(future_task_impl&& other) 
@@ -68,7 +68,7 @@ namespace future_task_detail {
             if (this != &other) {
                 static_cast<base&>(*this) = std::move(static_cast<base&>(other));
                 promise_ = std::move(other.promise_);
-                fired_.store(other.fired_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                fired_.store(other.fired_.exchange(true, std::memory_order_relaxed), std::memory_order_relaxed);
             }
             return *this;
         }

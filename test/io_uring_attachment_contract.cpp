@@ -321,6 +321,19 @@ int kernel_case() {
     io_uring_queue_exit(&ring);
     return failures ? 1 : 0;
 }
+template <typename Awaitable>
+void upstream_error_case() {
+    const auto original = lifecycle_test::failure();
+    int calls = 0;
+    auto bp = make_blueprint<request, E>() | await<Awaitable>() | end();
+    auto observer = make_callback_receiver([&](output&& out) noexcept {
+        ++calls;
+        check(out.has_error() && out.error() == original, "io_uring forwards original upstream error");
+    });
+    auto runner = make_fast_runner_view(bp, observer);
+    runner(result_t<request, E>(error_tag, original));
+    check(calls == 1, "upstream error completes once without an io_uring attachment");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -329,6 +342,8 @@ int main(int argc, char** argv) {
         if (ordinary) return ordinary;
         return kernel_case<io_uring_fast_awaitable<operation, E>>();
     }
+    upstream_error_case<io_uring_awaitable<operation, E>>();
+    upstream_error_case<io_uring_fast_awaitable<operation, E>>();
     flow_case(false, 42, false);
     flow_case(false, -EBADF, false);
     flow_case(true, 0, false);
