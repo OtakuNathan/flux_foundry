@@ -33,21 +33,33 @@ namespace flux_foundry {
         static constexpr size_t max_task_per_round = 10ull;
 
         struct gsource_executor_ctx : GSource {
-            static gint g_source_task_proc(void *data) noexcept {
+            static gint g_source_task_proc(void* data) noexcept {
                 // The GSource owns this state and GLib retains the source
                 // through dispatch, including nested main-context iterations.
                 auto self = static_cast<gsource_executor_ctx*>(data);
 
                 for (uint64_t budget = 0;;) {
                     ssize_t r = ::read(self->m_efd, &budget, sizeof(uint64_t));
-                    if (r == sizeof(uint64_t)) break;
-                    if (r < 0 && errno == EINTR) continue;
-                    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-                    if (r <= 0) break;
+                    if (r == sizeof(uint64_t)) {
+                        break;
+                    }
+
+                    if (r < 0 && errno == EINTR) {
+                        continue;
+                    }
+
+                    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                        break;
+                    }
+
+                    if (r <= 0) {
+                        break;
+                    }
                 }
 
                 bool queue_became_empty = false;
-                for (size_t c = 0; c < gsource_executor::max_task_per_round && self->executor_; ++c) {
+                for (size_t c = 0; c < gsource_executor::max_task_per_round && self->executor_;
+                     ++c) {
                     auto tsk = self->executor_->q_.try_pop();
                     if (!tsk) {
                         queue_became_empty = true;
@@ -57,9 +69,14 @@ namespace flux_foundry {
                     tsk.get()();
                 }
 
-                if (!self->executor_) return G_SOURCE_REMOVE;
+                if (!self->executor_) {
+                    return G_SOURCE_REMOVE;
+                }
+
                 if (!queue_became_empty) {
-                    if (self->schedule_wake_up(1)) std::terminate();
+                    if (self->schedule_wake_up(1)) {
+                        std::terminate();
+                    }
                 }
 
                 return TRUE;
@@ -88,7 +105,8 @@ namespace flux_foundry {
                 ::close(self->m_efd);
             }
 
-            static gsource_executor_ctx* create(gsource_executor& queue) noexcept(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS) {
+            static gsource_executor_ctx*
+            create(gsource_executor& queue) noexcept(!FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS) {
                 const int descriptor = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
                 if (descriptor < 0) {
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
@@ -130,10 +148,18 @@ namespace flux_foundry {
                 uint64_t inc = n;
                 for (;;) {
                     ssize_t wrote = ::write(m_efd, &inc, sizeof(inc));
-                    if (wrote == sizeof(inc)) return 0;
-                    if (wrote < 0 && errno == EINTR) continue;
+                    if (wrote == sizeof(inc)) {
+                        return 0;
+                    }
+
+                    if (wrote < 0 && errno == EINTR) {
+                        continue;
+                    }
                     // If NONBLOCK and counter is "full", EAGAIN: treat as already-armed.
-                    if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+                    if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                        return 0;
+                    }
+
                     return errno; // other errors propagate
                 }
             }
@@ -147,16 +173,23 @@ namespace flux_foundry {
         gsource_executor(gsource_executor&&) noexcept = delete;
         gsource_executor& operator=(const gsource_executor&) = delete;
         gsource_executor& operator=(gsource_executor&&) noexcept = delete;
+
         // Stop producers before destruction. Destroy on the context owner, or
         // after its dispatch has stopped; destruction inside a task is allowed.
         // Pending queued tasks are discarded, rather than drained.
-        ~gsource_executor() noexcept { ctx_->detach(); }
+        ~gsource_executor() noexcept {
+            ctx_->detach();
+        }
 
-        int register_to(GMainContext *context) noexcept {
+        int register_to(GMainContext* context) noexcept {
             if (!context) {
                 return EINVAL;
             }
-            if (g_source_get_context(ctx_)) return EALREADY;
+
+            if (g_source_get_context(ctx_)) {
+                return EALREADY;
+            }
+
             return g_source_attach(ctx_, context) ? 0 : EINVAL;
         }
 
@@ -177,13 +210,17 @@ namespace flux_foundry {
                     return;
                 }
             }
-            if (ctx_->schedule_wake_up(1)) std::terminate();
+
+            if (ctx_->schedule_wake_up(1)) {
+                std::terminate();
+            }
         }
+
     private:
         // Owns one GSource reference; GLib owns its callback state and allocation.
         gsource_executor_ctx* ctx_;
         queue_type q_;
     };
-}
+} // namespace flux_foundry
 
 #endif //GLIB_WAKEUP_EXECUTOR_H

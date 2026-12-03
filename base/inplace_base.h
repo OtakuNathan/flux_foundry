@@ -146,7 +146,7 @@ namespace flux_foundry {
 
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T)>
     struct TS_EMPTY_BASES raw_inplace_storage_base : raw_inplace_storage_operations<T> {
-        static_assert (sizeof(T) <= len, "the length provided is not sufficient for storing object");
+        static_assert(sizeof(T) <= len, "the length provided is not sufficient for storing object");
         static_assert((align & (align - 1)) == 0, "align must be a power-of-two");
         static_assert(align >= alignof(T), "align must be >= alignof(T)");
         static_assert(align % alignof(T) == 0, "align must be compatible with alignof(T)");
