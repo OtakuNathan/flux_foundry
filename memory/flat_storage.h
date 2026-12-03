@@ -361,15 +361,15 @@ namespace flux_foundry {
 
             ~flat_storage_base() = default;
 
-            template<typename T_ = type_list<flat_storage_leaf<Ts, idx>...>,
+            template<bool Enabled =
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
-                    typename = std::enable_if_t<is_swappable<T_>::value>
+                conjunction_v<is_swappable<Ts>...>,
 #else
-                    typename = std::enable_if_t<is_nothrow_swappable<T_>::value>
+                conjunction_v<is_nothrow_swappable<Ts>...>,
 #endif
-            >
+                std::enable_if_t<Enabled, int> = 0>
             void swap(flat_storage_base &rhs)
-            noexcept(is_nothrow_swappable<T_>::value) {
+            noexcept(conjunction_v<is_nothrow_swappable<Ts>...>) {
                 (void) std::initializer_list<int>{
                         (static_cast<flat_storage_leaf<Ts, idx> &>(*this)
                                 .swap(static_cast<flat_storage_leaf<Ts, idx> &>(rhs)), 0)...
@@ -398,16 +398,10 @@ namespace flux_foundry {
             }
         };
 
-        template <size_t... idx, typename... Ts,
-#if FLUX_FOUNDRY_HAS_EXCEPTIONS
-                typename = std::enable_if_t<conjunction_v<is_swappable<flat_storage_leaf<Ts, idx> >...> >
-#else
-                typename = std::enable_if_t<conjunction_v<is_nothrow_swappable<flat_storage_leaf<Ts, idx>>...>>
-#endif
-        >
-        void swap(flat_storage_base<std::index_sequence<idx...>, Ts...> &a,
+        template <size_t... idx, typename... Ts>
+        auto swap(flat_storage_base<std::index_sequence<idx...>, Ts...> &a,
                   flat_storage_base<std::index_sequence<idx...>, Ts...> &b)
-        noexcept(conjunction_v<is_nothrow_swappable<flat_storage_leaf<Ts, idx> >...>) {
+        noexcept(noexcept(a.swap(b))) -> decltype(a.swap(b)) {
             a.swap(b);
         }
     }

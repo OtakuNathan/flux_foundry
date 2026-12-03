@@ -282,6 +282,17 @@ namespace flux_foundry {
     template <typename T>
     constexpr static bool negation_v = negation<T>::value;
 
+    // A storage transfer must be constructible even when the destination has no live T.
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
+    template <typename T, typename... Args> using storage_constructible = std::is_constructible<T, Args...>;
+    template <typename T> using storage_copy_constructible = std::is_copy_constructible<T>;
+    template <typename T> using storage_move_constructible = std::is_move_constructible<T>;
+#else
+    template <typename T, typename... Args> using storage_constructible = std::is_nothrow_constructible<T, Args...>;
+    template <typename T> using storage_copy_constructible = std::is_nothrow_copy_constructible<T>;
+    template <typename T> using storage_move_constructible = std::is_nothrow_move_constructible<T>;
+#endif
+
     template <typename T>
     struct can_strong_replace
         : disjunction<std::is_nothrow_move_assignable<T>, std::is_nothrow_copy_assignable<T>,

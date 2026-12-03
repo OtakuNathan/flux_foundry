@@ -136,7 +136,7 @@ namespace flux_foundry {
         }
 
         template <typename... Args, std::enable_if_t<conjunction_v<
-            std::is_constructible<T, Args &&...>, can_strong_replace<T> >, int>  = 0>
+            storage_constructible<T, Args &&...>, can_strong_replace<T> >, int>  = 0>
         void emplace(Args &&... args)
             noexcept(noexcept(std::declval<base&>().emplace(std::declval<Args&&>()...))) {
             if (!this->has_value()) {
@@ -147,7 +147,7 @@ namespace flux_foundry {
         }
 
         template <typename... Args, std::enable_if_t<conjunction_v<
-            std::is_constructible<T, Args &&...>, negation<can_strong_replace<T> > >, int>  = 0>
+            storage_constructible<T, Args &&...>, negation<can_strong_replace<T> > >, int>  = 0>
         void emplace(Args &&... args)
             noexcept(std::is_nothrow_destructible<T>::value && std::is_nothrow_constructible<T, Args &&...>::value) {
             if (!this->has_value()) {
@@ -312,7 +312,7 @@ namespace flux_foundry {
         }
 
         template <typename... Args, std::enable_if_t<conjunction_v<
-            std::is_constructible<T, Args &&...>, can_strong_replace<T> >, int>  = 0>
+            storage_constructible<T, Args &&...>, can_strong_replace<T> >, int>  = 0>
         void emplace(Args &&... args)
             noexcept(noexcept(std::declval<base&>().emplace(std::declval<Args&&>()...))) {
             if (!this->has_value()) {
@@ -323,7 +323,7 @@ namespace flux_foundry {
         }
 
         template <typename... Args, std::enable_if_t<conjunction_v<
-            std::is_constructible<T, Args &&...>, negation<can_strong_replace<T> > >, int>  = 0>
+            storage_constructible<T, Args &&...>, negation<can_strong_replace<T> > >, int>  = 0>
         void emplace(Args &&... args)
             noexcept(std::is_nothrow_destructible<T>::value && std::is_nothrow_constructible<T, Args &&...>::value) {
             if (!this->has_value()) {
@@ -410,7 +410,7 @@ namespace flux_foundry {
 
     // copy assign
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T),
-        bool = std::is_copy_constructible<T>::value,
+        bool = storage_copy_constructible<T>::value,
         bool = conjunction_v<std::is_trivially_copy_assignable<T>,
             std::is_trivially_copy_constructible<T>, std::is_trivially_destructible<T>>>
     struct TS_EMPTY_BASES inplace_storage_copy_assign_base : inplace_storage_move_construct_base<T, len, align> {
@@ -443,7 +443,7 @@ namespace flux_foundry {
 
     // move assign
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T),
-        bool = std::is_move_constructible<T>::value,
+        bool = storage_move_constructible<T>::value,
         bool = conjunction_v<std::is_trivially_move_assignable<T>,
             std::is_trivially_move_constructible<T>, std::is_trivially_destructible<T>>>
     struct TS_EMPTY_BASES inplace_storage_move_assign_base : inplace_storage_copy_assign_base<T, len, align> {
@@ -476,31 +476,17 @@ namespace flux_foundry {
     template <typename T, size_t len = sizeof(T), size_t align = alignof(T)>
     class TS_EMPTY_BASES inplace_t :
             inplace_storage_move_assign_base<T, len, align>,
-            ctor_delete_base<T, conjunction_v<std::is_copy_constructible<T>, can_strong_replace<T> >,
-                conjunction_v<std::is_move_constructible<T>, can_strong_replace<T> > >,
-            assign_delete_base<T, conjunction_v<std::is_copy_constructible<T>, can_strong_replace<T> >,
-                conjunction_v<std::is_move_constructible<T>, can_strong_replace<T> > > {
+            ctor_delete_base<T, storage_copy_constructible<T>::value, storage_move_constructible<T>::value>,
+            assign_delete_base<T, conjunction_v<storage_copy_constructible<T>, can_strong_replace<T>>,
+                conjunction_v<storage_move_constructible<T>, can_strong_replace<T>>> {
         static_assert(!std::is_array<T>::value, "putting array into inplace_t is not supported.");
         using base = inplace_storage_move_assign_base<T, len, align>;
 
-        void swap_impl(inplace_t &rhs, std::true_type /*movable*/) {
-            if (this == &rhs) {
-                return;
-            }
-            auto tmp = std::move(rhs);
-            rhs = std::move(*this);
-            *this = std::move(tmp);
-        }
-
-        void swap_impl(inplace_t &rhs, std::false_type /*copy-only*/) {
-            if (this == &rhs) {
-                return;
-            }
-
-            auto tmp = rhs;
-            rhs = *this;
-            *this = tmp;
-        }
+        // Unevaluated: initializing a by-value parameter from the returned prvalue
+        // also checks the implicit transfer that C++14 need not elide.
+        static void accept_result(T) noexcept;
+        template <typename U>
+        using nothrow_steal = std::integral_constant<bool, noexcept(accept_result(U(std::declval<U&&>())))>;
 
     public:
         using value_type = T;
@@ -531,39 +517,30 @@ namespace flux_foundry {
             return static_cast<const base &>(*this).get();
         }
 
-        template <typename U = T,
-#if FLUX_FOUNDRY_HAS_EXCEPTIONS
-            typename = std::enable_if_t<std::is_move_constructible<U>::value>
-#else
-            typename = std::enable_if_t<std::is_nothrow_move_constructible<U>::value>
-#endif
-        >
-        T steal() noexcept(std::is_nothrow_move_constructible<U>::value) {
-            T t = static_cast<base &&>(*this).get();
+        template <typename U = T, typename = std::enable_if_t<std::is_same<T, U>::value &&
+            (nothrow_steal<U>::value || FLUX_FOUNDRY_HAS_EXCEPTIONS)>>
+        T steal() noexcept(nothrow_steal<U>::value) {
+            T t(static_cast<base &&>(*this).get());
             this->destroy();
-            return std::move(t);
+            return T(std::move(t));
         }
 
-        template <typename U = base, typename =
-            std::enable_if_t<std::conditional_t<conjunction_v<std::is_move_constructible<U>, std::is_move_assignable<U>>,
-                conjunction<std::is_nothrow_move_constructible<U>, std::is_nothrow_move_assignable<U> >,
-                conjunction<std::is_nothrow_copy_constructible<U>, std::is_nothrow_copy_assignable<U> > >::value> >
+        template <typename Box = inplace_t, typename = std::enable_if_t<conjunction_v<
+            std::is_same<Box, inplace_t>, std::is_nothrow_move_constructible<Box>, std::is_nothrow_move_assignable<Box>>>>
         void swap(inplace_t &rhs) noexcept {
-            if (this == &rhs) {
-                return;
+            if (this != &rhs) {
+                std::swap(*this, rhs);
             }
-            using movable = std::integral_constant<bool, std::is_move_constructible<T>::value>;
-            swap_impl(rhs, movable{});
         }
     };
 
     template <typename T, size_t len1, size_t align1, size_t len2, size_t align2>
     bool operator==(const inplace_t<T, len1, align1> &lhs, const inplace_t<T, len2, align2> &rhs)
-        noexcept(noexcept(std::declval<const T &>() == std::declval<const T &>())) {
+        noexcept(noexcept(static_cast<bool>(lhs.get() == rhs.get()))) {
         if (lhs.has_value() != rhs.has_value()) {
             return false;
         }
-        return (!lhs.has_value() && !rhs.has_value()) || (lhs.get() == rhs.get());
+        return !lhs.has_value() || static_cast<bool>(lhs.get() == rhs.get());
     }
 
     template <typename T, size_t len1, size_t align1, size_t len2, size_t align2>
@@ -573,8 +550,8 @@ namespace flux_foundry {
     }
 
     template <typename T, size_t len, size_t align>
-    void swap(inplace_t<T, len, align> &lhs, inplace_t<T, len, align> &rhs)
-        noexcept(noexcept(std::declval<inplace_t<T, len, align>&>().swap(std::declval<inplace_t<T, len, align>&>()))) {
+    auto swap(inplace_t<T, len, align> &lhs, inplace_t<T, len, align> &rhs)
+        noexcept(noexcept(lhs.swap(rhs))) -> decltype(lhs.swap(rhs)) {
         lhs.swap(rhs);
     }
 
@@ -596,14 +573,11 @@ namespace flux_foundry {
             disjunction<std::integral_constant<bool, L1 != L2>, std::integral_constant<bool, A1 != A2> >,
             box_pair_nothrow_swappable<inplace_t<T, L1, A1>, inplace_t<T, L2, A2> > > >* = nullptr>
     void swap(inplace_t<T, L1, A1> &x, inplace_t<T, L2, A2> &y) noexcept {
-        if (&x == &y) {
-            return;
-        }
-
+        // Different storage specializations cannot be the same box.
         if (y.has_value()) {
-            T tmp(std::move(y).get());
+            T tmp(std::move(y.get()));
             if (x.has_value()) {
-                y.emplace(std::move(x).get());
+                y.emplace(std::move(x.get()));
             } else {
                 x.emplace(std::move(tmp));
                 y.destroy();
@@ -612,7 +586,7 @@ namespace flux_foundry {
             x.emplace(std::move(tmp));
         } else {
             if (x.has_value()) {
-                T tmp(std::move(x).get());
+                T tmp(std::move(x.get()));
                 x.destroy();
                 y.emplace(std::move(tmp));
             }

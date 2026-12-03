@@ -166,11 +166,15 @@ namespace flux_foundry {
 
     public:
         using base::base;
-        using base::swap;
+        template <typename B = base, typename = decltype(std::declval<B&>().swap(std::declval<B&>()))>
+        void swap(result_t& rhs) noexcept(noexcept(std::declval<B&>().swap(std::declval<B&>()))) {
+            base::swap(rhs._as_base());
+        }
 
         using value_type = T;
         using error_type = E;
 
+        result_t() = default;  // void success; deleted by the base for non-void T
         result_t(const result_t &) = default;
         result_t(result_t &&) = default;
         result_t &operator=(const result_t &) = default;
@@ -185,10 +189,6 @@ namespace flux_foundry {
             return !has_value();
         }
 
-        template <typename T_ = T,
-            std::enable_if_t<!std::is_void<T_>::value>* = nullptr>
-        result_t() = delete;
-
         template <typename T_, std::enable_if_t<conjunction_v<
             negation<std::is_void<T_>>, negation<is_error_t<T_>>, negation<is_self_constructing<result_t, T_>>,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
@@ -200,13 +200,6 @@ namespace flux_foundry {
         result_t(T_&& t) 
             noexcept(std::is_nothrow_constructible<base, in_place_index<0>, T_&&>::value)
             : base(value_tag, std::forward<T_>(t)) {
-        }
-
-        template <typename T_ = T, 
-            std::enable_if_t<std::is_void<T_>::value>* = nullptr>
-        result_t() 
-            noexcept(std::is_nothrow_constructible<base, in_place_index<0>>::value)
-            : base(value_tag) {
         }
 
         template <bool B =
@@ -420,8 +413,8 @@ namespace flux_foundry {
     constexpr bool is_result_t_v = is_result_t<R>::value;
 
     template <typename T, class E>
-    void swap(result_t<T,E>& a, result_t<T,E>& b)
-        noexcept(noexcept(std::declval<result_t<T, E>&>().swap(std::declval<result_t<T, E>&>()))) {
+    auto swap(result_t<T,E>& a, result_t<T,E>& b)
+        noexcept(noexcept(a.swap(b))) -> decltype(a.swap(b)) {
         a.swap(b);
     }
 

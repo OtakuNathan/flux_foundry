@@ -93,7 +93,7 @@ namespace flux_foundry {
             noexcept(std::is_nothrow_constructible<T, Args&&...>::value) {
             alignas(alignof(T)) unsigned char _buffer[sizeof(T)];
             guard g{ construct_at(_buffer, std::forward<Args>(args)...) };
-            *ptr(addr) = *g.get();
+            *ptr(addr) = static_cast<const T&>(*g.get());
         }
 
         template <typename ... Args, std::enable_if_t<conjunction_v<
@@ -120,7 +120,7 @@ namespace flux_foundry {
             alignas(alignof(T)) unsigned char _buffer[sizeof(T)];
             guard g{ construct_at(_buffer, std::forward<Args>(args)...) };
             destroy_at(addr);
-            construct_at(addr, *g.get());
+            construct_at(addr, static_cast<const T&>(*g.get()));
         }
 
         template <typename ... Args, std::enable_if_t<conjunction_v<

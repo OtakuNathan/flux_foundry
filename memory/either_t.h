@@ -789,7 +789,7 @@ namespace flux_foundry {
 				return;
 			}
 
-			U backup(this->get_second());
+			const U backup(static_cast<const U&>(this->get_second()));
 			opu::destroy_at(std::addressof(this->_data.second));
 #if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
 			try {
@@ -830,7 +830,7 @@ namespace flux_foundry {
 			noexcept(conjunction_v<std::is_nothrow_destructible<T_>, std::is_nothrow_constructible<U_, Args&&...>,
 				 std::integral_constant<bool, noexcept(opu::emplace_at(static_cast<U_*>(nullptr), std::forward<Args>(args)...))>>) {
 
-            U tmp(std::forward<Args>(args)...);
+            const U tmp(std::forward<Args>(args)...);
 			if (!this->has_first()) {
                 opu::emplace_at(std::addressof(this->_data.second), tmp);
 				return;
@@ -1145,12 +1145,19 @@ namespace flux_foundry {
 		either_storage_move_construct_base &operator=(either_storage_move_construct_base &&rhs) = default;
 	};
 
+    // Replacement must be able to construct either source alternative, even when
+    // payload assignment exists. Only the first branch needs a separate commit check:
+    // the second is already required to have a nothrow constructor for rollback.
+    template <typename T, typename U, template <typename> class Constructible>
+    using either_can_assign = conjunction<disjunction<std::is_void<T>,
+        conjunction<Constructible<T>, can_strong_replace<T>>>, Constructible<U>>;
+
     // copy assign policy
 	template <typename T, typename U,
-		bool = disjunction_v<std::is_void<T>, can_strong_replace<T>>,
-		bool = conjunction_v<std::is_trivially_copy_assignable<T>, std::is_trivially_copy_assignable<U>,
-            std::is_trivially_copy_constructible<T>, std::is_trivially_copy_constructible<U>,
-            std::is_trivially_destructible<T>, std::is_trivially_destructible<U>>>
+		bool = either_can_assign<T, U, storage_copy_constructible>::value,
+		bool = conjunction_v<disjunction<std::is_void<T>, conjunction<std::is_trivially_copy_assignable<T>,
+            std::is_trivially_copy_constructible<T>, std::is_trivially_destructible<T>>>,
+            std::is_trivially_copy_assignable<U>, std::is_trivially_copy_constructible<U>, std::is_trivially_destructible<U>>>
 	struct TS_EMPTY_BASES either_storage_copy_assign_base : either_storage_move_construct_base <T, U> {
         using either_storage_move_construct_base<T, U>::either_storage_move_construct_base;
     };
@@ -1172,10 +1179,10 @@ namespace flux_foundry {
 
     // move assign policy
     template <typename T, typename U,
-		bool = disjunction_v<std::is_void<T>, can_strong_replace<T>>,
-	    bool = conjunction_v<std::is_trivially_move_assignable<T>, std::is_trivially_move_assignable<U>,
-            std::is_trivially_move_constructible<T>, std::is_trivially_move_constructible<U>,
-            std::is_trivially_destructible<T>, std::is_trivially_destructible<U>>>
+		bool = either_can_assign<T, U, storage_move_constructible>::value,
+	    bool = conjunction_v<disjunction<std::is_void<T>, conjunction<std::is_trivially_move_assignable<T>,
+            std::is_trivially_move_constructible<T>, std::is_trivially_destructible<T>>>,
+            std::is_trivially_move_assignable<U>, std::is_trivially_move_constructible<U>, std::is_trivially_destructible<U>>>
     struct TS_EMPTY_BASES either_storage_move_assign_base : either_storage_copy_assign_base<T, U> {
 	    using either_storage_copy_assign_base<T, U>::either_storage_copy_assign_base;
     };
@@ -1288,13 +1295,8 @@ namespace flux_foundry {
 #endif
 		>,
 		private either_assign_delete_base<T, U,
-#if FLUX_FOUNDRY_HAS_EXCEPTIONS
-			conjunction_v<disjunction<std::is_void<T>, std::is_copy_assignable<T>>, std::is_copy_assignable<U> >,
-			conjunction_v<disjunction<std::is_void<T>, std::is_move_assignable<T>>, std::is_move_assignable<U> >
-#else
-			conjunction_v<disjunction<std::is_void<T>, std::is_nothrow_copy_assignable<T>>, std::is_nothrow_copy_assignable<U> >,
-			conjunction_v<disjunction<std::is_void<T>, std::is_nothrow_move_assignable<T>>, std::is_nothrow_move_assignable<U> >
-#endif
+			either_can_assign<T, U, storage_copy_constructible>::value,
+			either_can_assign<T, U, storage_move_constructible>::value
 		> {
 	private:
 		using base = either_storage_move_assign_base<T, U>;
@@ -1367,8 +1369,8 @@ namespace flux_foundry {
 		template <typename T_, typename U_,
 			typename = std::enable_if_t<conjunction_v<
 				negation<std::is_void<T_>>, negation<std::is_void<U_>>,
-				negation<std::is_same<T_, T> >, negation<std::is_same<U_, U> >,
-				can_strong_replace<T_>,
+				negation<conjunction<std::is_same<T_, T>, std::is_same<U_, U>>>,
+				can_strong_replace<T>,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
 				std::is_constructible<T, T_&&>, std::is_constructible<U, U_&&>
 #else
@@ -1376,16 +1378,18 @@ namespace flux_foundry {
 #endif
 		>>>
 		either_t& operator=(either_t<T_, U_>&& rhs)
-			noexcept(noexcept(std::declval<base&>().assign(std::move(rhs)))) {
-			this->assign(std::move(rhs));
+			noexcept(noexcept(this->emplace_first(std::move(rhs).get_first())) &&
+				noexcept(this->emplace_second(std::move(rhs).get_second()))) {
+			if (rhs.has_first()) this->emplace_first(std::move(rhs).get_first());
+			else this->emplace_second(std::move(rhs).get_second());
 			return *this;
 		}
 
 		template <typename T_, typename U_,
 			typename = std::enable_if_t<conjunction_v<
 				negation<std::is_void<T_>>, negation<std::is_void<U_>>,
-				negation<std::is_same<T_, T>>, negation<std::is_same<U_, U>>,
-				can_strong_replace<T_>,
+				negation<conjunction<std::is_same<T_, T>, std::is_same<U_, U>>>,
+				can_strong_replace<T>,
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
 				std::is_constructible<T, const T_&>, std::is_constructible<U, const U_&>
 #else
@@ -1393,8 +1397,9 @@ namespace flux_foundry {
 #endif
 		>>>
 		either_t& operator=(const either_t<T_, U_>& rhs)
-			noexcept(noexcept(std::declval<base&>().assign(rhs))) {
-			this->assign(rhs);
+			noexcept(noexcept(this->emplace_first(rhs.get_first())) && noexcept(this->emplace_second(rhs.get_second()))) {
+			if (rhs.has_first()) this->emplace_first(rhs.get_first());
+			else this->emplace_second(rhs.get_second());
 			return *this;
 		}
 
@@ -1464,20 +1469,11 @@ namespace flux_foundry {
 			return *this;
 		}
 
-#if !FLUX_FOUNDRY_HAS_EXCEPTIONS
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
 		template <typename U_ = U, std::enable_if_t<conjunction_v<std::is_move_constructible<U_>,
 			negation<std::is_nothrow_move_constructible<U_>>>>* = nullptr>
 		either_t& operator=(std::add_rvalue_reference_t<std::decay_t<U_>> u) {
-			using opt = typename base::opt;
-			using opu = typename base::opu;
-			U tmp(std::move(u));
-			if (!this->has_first()) {
-				opu::emplace_at(std::addressof(this->_data.second), tmp);
-			} else {
-				opt::destroy_at(std::addressof(this->_data.first));
-				opu::construct_at(std::addressof(this->_data.second), tmp);
-				this->_state = either_state::second;
-			}
+			this->emplace_second(std::move(u));
 			return *this;
 		}
 #endif
@@ -1496,21 +1492,12 @@ namespace flux_foundry {
 			return *this;
 		}
 
-#if !FLUX_FOUNDRY_HAS_EXCEPTIONS
+#if FLUX_FOUNDRY_HAS_EXCEPTIONS
 		template <typename U_ = U, std::enable_if_t<conjunction_v<
 			std::is_copy_constructible<U_>,
 			negation<std::is_nothrow_copy_constructible<U_>>>>* = nullptr>
 		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u) {
-			using opt = typename base::opt;
-			using opu = typename base::opu;
-			U tmp(u);
-			if (!this->has_first()) {
-				opu::emplace_at(std::addressof(this->_data.second), std::move(tmp));
-			} else {
-				opt::destroy_at(std::addressof(this->_data.first));
-				opu::construct_at(std::addressof(this->_data.second), std::move(tmp));
-				this->_state = either_state::second;
-			}
+			this->emplace_second(u);
 			return *this;
 		}
 #endif
@@ -1529,7 +1516,7 @@ namespace flux_foundry {
 		void swap_one_first_another_second_impl(either_t& rhs,
 				t_is_nothrow_move_constructible,
 				u_is_nothrow_move_constructible) noexcept {
-			T tmp = std::move(this->get_first());
+			T tmp(std::move(this->get_first()));
 
 			base::opt::destroy_at(std::addressof(this->_data.first));
 			base::opu::construct_at(std::addressof(this->_data.second), std::move(rhs._data.second));
@@ -1543,10 +1530,10 @@ namespace flux_foundry {
 		void swap_one_first_another_second_impl(either_t& rhs,
 				t_is_nothrow_move_constructible,
 				u_is_nothrow_copy_constructible) noexcept {
-			T tmp = std::move(this->get_first());
+			T tmp(std::move(this->get_first()));
 
 			base::opt::destroy_at(std::addressof(this->_data.first));
-			base::opu::construct_at(std::addressof(this->_data.second), rhs._data.second);
+			base::opu::construct_at(std::addressof(this->_data.second), static_cast<const U&>(rhs._data.second));
 			this->_state = either_state::second;
 
 			base::opu::destroy_at(std::addressof(rhs._data.second));
@@ -1557,7 +1544,7 @@ namespace flux_foundry {
 		void swap_one_first_another_second_impl(either_t& rhs,
 				t_is_nothrow_copy_constructible,
 				u_is_nothrow_move_constructible) noexcept {
-			T tmp = this->get_first();
+			const T tmp(static_cast<const T&>(this->get_first()));
 
 			base::opt::destroy_at(std::addressof(this->_data.first));
 			base::opu::construct_at(std::addressof(this->_data.second), std::move(rhs._data.second));
@@ -1571,10 +1558,10 @@ namespace flux_foundry {
 		void swap_one_first_another_second_impl(either_t& rhs,
 			t_is_nothrow_copy_constructible,
 			u_is_nothrow_copy_constructible) noexcept {
-			T tmp = this->get_first();
+			const T tmp(static_cast<const T&>(this->get_first()));
 
 			base::opt::destroy_at(std::addressof(this->_data.first));
-			base::opu::construct_at(std::addressof(this->_data.second), rhs._data.second);
+			base::opu::construct_at(std::addressof(this->_data.second), static_cast<const U&>(rhs._data.second));
 			this->_state = either_state::second;
 
 			base::opu::destroy_at(std::addressof(rhs._data.second));
@@ -1594,7 +1581,7 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
 				conjunction_v<is_swappable<T_>, is_swappable<U_>, can_strong_move_or_copy_constructible<T_>>
 #else
-				conjunction_v<is_nothrow_swappable<T>, is_nothrow_swappable<U>>
+				conjunction_v<is_nothrow_swappable<T_>, is_nothrow_swappable<U_>, can_strong_move_or_copy_constructible<T_>>
 #endif
 		>* = nullptr>
 		void swap(either_t& rhs)
@@ -1629,16 +1616,13 @@ namespace flux_foundry {
 #endif
 		>,
 		private either_assign_delete_base<void, U,
-#if FLUX_FOUNDRY_HAS_EXCEPTIONS
-			std::is_copy_assignable<U>::value,
-			std::is_move_assignable<U>::value
-#else
-			std::is_nothrow_copy_assignable<U>::value,
-			std::is_nothrow_move_assignable<U>::value
-#endif
+			storage_copy_constructible<U>::value, storage_move_constructible<U>::value
 		> {
 	private:
 		using base = either_storage_move_assign_base<void, U>;
+		// A derived void result may default to success; either itself still requires a public tag.
+	protected:
+		either_t() noexcept : base(to_first) {}
 	public:
 		using base::base;
 		using first_type = typename base::first_type;
@@ -1647,7 +1631,6 @@ namespace flux_foundry {
 		using base::emplace_first;
 		using base::emplace_second;
 
-		either_t() = delete;
 		either_t(const either_t &) = default;
 		either_t(either_t &&) = default;
 		either_t &operator=(const either_t &) = default;
@@ -1740,28 +1723,17 @@ namespace flux_foundry {
             return static_cast<base&&>(*this).get_second();
 		}
 
-		template <typename U_ = U,
-			std::enable_if_t<std::is_nothrow_move_constructible<U_>::value>* = nullptr>
-		either_t& operator=(std::add_rvalue_reference_t<std::decay_t<U_>> u) noexcept {
-			using opu = typename base::opu;
-			if (!this->has_first()) {
-				opu::emplace_at(std::addressof(this->_data.second), std::move(u));
-			} else {
-				opu::construct_at(std::addressof(this->_data.second), std::move(u));
-				this->_state = either_state::second;
-			}
+		template <typename U_ = U, std::enable_if_t<storage_move_constructible<U_>::value>* = nullptr>
+		either_t& operator=(std::add_rvalue_reference_t<std::decay_t<U_>> u)
+			noexcept(noexcept(this->emplace_second(std::move(u)))) {
+			this->emplace_second(std::move(u));
 			return *this;
 		}
 
-		template <typename U_ = U, std::enable_if_t<std::is_nothrow_copy_constructible<U_>::value>* = nullptr>
-		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u) noexcept {
-			using opu = typename base::opu;
-			if (!this->has_first()) {
-				opu::emplace_at(std::addressof(this->_data.second), u);
-			} else {
-				opu::construct_at(std::addressof(this->_data.second), u);
-				this->_state = either_state::second;
-			}
+		template <typename U_ = U, std::enable_if_t<storage_copy_constructible<U_>::value>* = nullptr>
+		either_t& operator=(std::add_lvalue_reference_t<const std::decay_t<U_>> u)
+			noexcept(noexcept(this->emplace_second(u))) {
+			this->emplace_second(u);
 			return *this;
 		}
 
@@ -1781,7 +1753,7 @@ namespace flux_foundry {
 		void swap_one_first_another_second_impl(either_t& rhs, u_is_nothrow_copy_constructible) noexcept {
 			using std::swap;
 
-			base::opu::construct_at(std::addressof(this->_data.second), rhs._data.second);
+			base::opu::construct_at(std::addressof(this->_data.second), static_cast<const U&>(rhs._data.second));
 			this->_state = either_state::second;
 
 			base::opu::destroy_at(std::addressof(rhs._data.second));
@@ -1797,7 +1769,7 @@ namespace flux_foundry {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
 				is_swappable<U_>::value
 #else
-				is_nothrow_swappable<U>::value
+				is_nothrow_swappable<U_>::value
 #endif
 		>* =nullptr>
 		void swap(either_t& rhs)
@@ -1818,13 +1790,14 @@ namespace flux_foundry {
 	};
 
 	template <typename T, typename U>
-	void swap(either_t<T, U>& lhs, either_t<T, U>& rhs)
-		noexcept(noexcept(std::declval<either_t<T, U>&>().swap(std::declval<either_t<T, U>&>()))) {
+	auto swap(either_t<T, U>& lhs, either_t<T, U>& rhs)
+		noexcept(noexcept(lhs.swap(rhs))) -> decltype(lhs.swap(rhs)) {
 		lhs.swap(rhs);
 	}
 
 	template <typename T_, typename U_>
-	constexpr bool operator==(const either_t<T_, U_>& lhs, const either_t<T_, U_>& rhs) noexcept {
+	constexpr bool operator==(const either_t<T_, U_>& lhs, const either_t<T_, U_>& rhs)
+		noexcept(noexcept(bool(lhs.get_first() == rhs.get_first())) && noexcept(bool(lhs.get_second() == rhs.get_second()))) {
 		if (lhs.has_first() != rhs.has_first()) {
 			return false;
 		}
@@ -1834,7 +1807,8 @@ namespace flux_foundry {
 	}
 
 	template <typename U_>
-	constexpr bool operator==(const either_t<void, U_> &lhs, const either_t<void, U_> &rhs) noexcept {
+	constexpr bool operator==(const either_t<void, U_> &lhs, const either_t<void, U_> &rhs)
+		noexcept(noexcept(bool(lhs.get_second() == rhs.get_second()))) {
 		if (lhs.has_first() != rhs.has_first()) {
 			return false;
 		}
@@ -1843,7 +1817,7 @@ namespace flux_foundry {
 	}
 
 	template <typename T_, typename U_>
-	constexpr bool operator!=(const either_t<T_, U_>& lhs, const either_t<T_, U_>& rhs) noexcept {
+	constexpr bool operator!=(const either_t<T_, U_>& lhs, const either_t<T_, U_>& rhs) noexcept(noexcept(lhs == rhs)) {
 		return !(lhs == rhs);
 	}
 }
