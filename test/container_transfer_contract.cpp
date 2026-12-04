@@ -128,7 +128,33 @@ void explicit_transfers() {
 }
 
 struct Immobile { Immobile(const Immobile&) = delete; };
-static_assert(!ff::is_swappable<ff::either_t<Immobile, int>>::value, "no ADL swap");
+template<class Tag> struct StdAssociatedImmobile : Immobile {};
+using Unswappable = ff::either_t<StdAssociatedImmobile<std::false_type>, int>;
+static_assert(!std::is_move_constructible<Unswappable>::value, "no box move construction");
+static_assert(!std::is_move_assignable<Unswappable>::value, "no box move assignment");
+static_assert(!ff::is_swappable<Unswappable>::value, "no ADL swap or usable std::swap fallback");
+static_assert(!ff::is_nothrow_swappable<Unswappable>::value, "unavailable swap is not noexcept");
+static_assert(ff::is_nothrow_swappable<int>::value, "the ordinary std::swap fallback still works");
+
+template<class Tag, bool Nothrow>
+struct AdlOnly {
+    int n;
+    explicit AdlOnly(int v) noexcept : n(v) {}
+    AdlOnly(const AdlOnly&) = delete;
+    AdlOnly& operator=(const AdlOnly&) = delete;
+    friend void swap(AdlOnly& a, AdlOnly& b) noexcept(Nothrow) { std::swap(a.n, b.n); }
+};
+
+template<bool Nothrow>
+void adl_only_swap() {
+    using T = AdlOnly<std::false_type, Nothrow>;
+    static_assert(ff::is_swappable<T>::value, "a real ADL swap does not require moves");
+    static_assert(ff::is_nothrow_swappable<T>::value == Nothrow, "preserve ADL noexcept");
+    T a(1), b(2);
+    using std::swap;
+    swap(a, b);
+    check(a.n == 2 && b.n == 1);
+}
 struct CopyOnly : ThrowCopy {
     using ThrowCopy::ThrowCopy;
     CopyOnly(const CopyOnly&) = default;
@@ -162,4 +188,7 @@ void observations() {
 #endif
 }
 } // namespace
-int main() { commit_and_rollback(); explicit_transfers(); observations(); }
+int main() {
+    commit_and_rollback(); explicit_transfers(); observations();
+    adl_only_swap<true>(); adl_only_swap<false>();
+}

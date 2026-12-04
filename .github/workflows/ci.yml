@@ -78,7 +78,9 @@ jobs:
 
       - name: Build and run GSource contracts
         run: >-
-          cmake --build build --target flux_foundry_gsource_executor_contract flux_foundry_header_gsource_standalone --parallel 2
+          cmake --build build --parallel 2 --target
+          flux_foundry_gsource_executor_contract flux_foundry_gsource_executor_contract_noexc
+          flux_foundry_header_gsource_standalone
           && ctest --test-dir build -L gsource --output-on-failure
 
       - name: Test installed GSource component

@@ -136,9 +136,13 @@ struct Effect {
         return true;
 #endif
     }
-    friend void swap(Effect&, Effect&) noexcept(false) {
+    friend void swap(Effect& a, Effect& b) noexcept(false) {
 #if FLUX_FOUNDRY_HAS_EXCEPTIONS
+        (void)a;
+        (void)b;
         throw Failure{};
+#else
+        std::swap(a.n, b.n);
 #endif
     }
 };
@@ -155,6 +159,11 @@ void throwing_observers() {
     F p(Effect{3}), q(Effect{4}); CHECK(!noexcept(p.swap(q)));
     must_throw([&] { (void)(x == x); }); must_throw([&] { (void)(b != b); });
     must_throw([&] { p.swap(q); }); CHECK(ff::get<0>(p).n == 3 && ff::get<0>(q).n == 4);
+#else
+    Effect p{3}, q{4};
+    CHECK(!noexcept(swap(p, q)));
+    swap(p, q); // The payload supports ADL swap, but strict flat_storage rejects it.
+    CHECK(p.n == 4 && q.n == 3);
 #endif
 }
 } // namespace

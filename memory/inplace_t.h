@@ -482,11 +482,12 @@ namespace flux_foundry {
         static_assert(!std::is_array<T>::value, "putting array into inplace_t is not supported.");
         using base = inplace_storage_move_assign_base<T, len, align>;
 
-        // Unevaluated: initializing a by-value parameter from the returned prvalue
-        // also checks the implicit transfer that C++14 need not elide.
-        static void accept_result(T) noexcept;
+        // Aggregate initialization copy-initializes the result member, including
+        // the implicit transfer before C++17, without an over-aligned parameter.
         template <typename U>
-        using nothrow_steal = std::integral_constant<bool, noexcept(accept_result(U(std::declval<U&&>())))>;
+        struct steal_result { U value; };
+        template <typename U>
+        using nothrow_steal = std::integral_constant<bool, noexcept(steal_result<U>{U(std::declval<U&&>())})>;
 
     public:
         using value_type = T;

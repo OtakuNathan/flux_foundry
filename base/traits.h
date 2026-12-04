@@ -239,8 +239,35 @@ namespace flux_foundry {
         };
     }
 
+#if defined(_MSVC_STL_VERSION)
+    namespace swap_adl_only {
+        // The MSVC STL leaves its scalar std::swap fallback unconstrained in C++14.
+        // Block that signature even when ADL finds it via an associated std type.
+        template <typename T> void swap(T&, T&) = delete;
+
+        template <typename T, bool Nothrow, typename = void>
+        struct probe : std::false_type {};
+
+        template <typename T, bool Nothrow>
+        struct probe<T, Nothrow, decltype(void(swap(std::declval<T&>(), std::declval<T&>())))>
+            : std::integral_constant<bool, !Nothrow || noexcept(swap(std::declval<T&>(), std::declval<T&>()))> {};
+    }
+
+    template <typename T, typename U>
+    using needs_adl_only = conjunction<std::is_same<T, U>, negation<std::is_array<std::remove_reference_t<T>>>,
+        negation<conjunction<std::is_move_constructible<std::remove_reference_t<T>>,
+            std::is_move_assignable<std::remove_reference_t<T>>>>>;
+#endif
+
     template<class T, class U = T>
-    struct is_swappable : decltype(swap_adl_tests::can_swap<T&, U&>(0)) {
+    struct is_swappable :
+#if defined(_MSVC_STL_VERSION)
+        std::conditional_t<needs_adl_only<T, U>::value, swap_adl_only::probe<T, false>,
+            decltype(swap_adl_tests::can_swap<T&, U&>(0))>
+#else
+        decltype(swap_adl_tests::can_swap<T&, U&>(0))
+#endif
+    {
     };
 
     template <typename R, typename... Args>
@@ -251,7 +278,14 @@ namespace flux_foundry {
     };
 
     template<class T, class U = T>
-    struct is_nothrow_swappable : swap_adl_tests::is_nothrow_swappable_helper<T&, U&> {
+    struct is_nothrow_swappable :
+#if defined(_MSVC_STL_VERSION)
+        std::conditional_t<needs_adl_only<T, U>::value, swap_adl_only::probe<T, true>,
+            swap_adl_tests::is_nothrow_swappable_helper<T&, U&>>
+#else
+        swap_adl_tests::is_nothrow_swappable_helper<T&, U&>
+#endif
+    {
     };
 
     template <typename R, typename... Args>
