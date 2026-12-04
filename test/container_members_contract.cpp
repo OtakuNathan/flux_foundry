@@ -158,6 +158,17 @@ void swaps_and_conversions() {
     failed.emplace_value(); CHECK(failed.has_value());
 }
 
+// Two elements that hold state must stay distinct objects even when they share
+// a type. Empty elements are the exemption: EBO may fold them onto one address,
+// so no test may demand distinct addresses for empty elements of one type.
+void stable_storage_distinguishes_elements() {
+    ff::flat_storage<int, int> twins(1, 2);
+    CHECK(&ff::get<0>(twins) != &ff::get<1>(twins));
+    CHECK(ff::get<0>(twins) == 1 && ff::get<1>(twins) == 2);
+    ff::get<0>(twins) = 7;
+    CHECK(ff::get<0>(twins) == 7 && ff::get<1>(twins) == 2);
+}
+
 void elements_and_owners() {
     struct Empty {};
     using F = ff::flat_storage<Empty, Empty, int, Rebuild>;
@@ -166,7 +177,15 @@ void elements_and_owners() {
     int live = 0;
     {
         F f(Empty{}, Empty{}, 5, Rebuild(live, 3)); F copy(f);
-        CHECK(live == 2 && ff::get<3>(copy).n == 3 && &ff::get<0>(f) != &ff::get<1>(f));
+        CHECK(live == 2);
+        CHECK(ff::get<3>(copy).n == 3);
+        // Elements carrying state must never overlap. Two empty elements of the
+        // same type may share an address: an empty base class subobject of zero
+        // size is allowed to sit at the same address as another subobject of
+        // that same type, so EBO-combining them is conforming.
+        CHECK(reinterpret_cast<std::uintptr_t>(&ff::get<2>(f)) !=
+              reinterpret_cast<std::uintptr_t>(&ff::get<3>(f)));
+        stable_storage_distinguishes_elements();
         ff::get<2>(copy) = 9; CHECK(ff::get<2>(f) == 5);
         CHECK(reinterpret_cast<std::uintptr_t>(&ff::get<3>(copy)) % alignof(Rebuild) == 0);
         ff::lite_ptr<Rebuild> p(ff::in_place, live, 71);
