@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <cstdlib>
 #include "inplace_base.h"
+#include "traits.h"
 #include "../memory/pooling.h"
 
 /**
@@ -202,19 +203,25 @@ namespace flux_foundry {
 
     template <typename T, bool enabled>
     struct life_span_manager {
+        // Callers pass a compile-time op, but the manager is reached through a
+        // type-erased function pointer. Clang lowers a dense switch to a jump
+        // table; that indirect jump mispredicts when enqueue/dequeue/destroy
+        // alternate on one call path. Keep a hinted comparison chain instead:
+        // relocate dominates executor handoff traffic and destroy follows.
         static lifespan_op_error manage(void* dst, const void* src, type_erase_lifespan_op op) {
-            switch (op) {
-            case type_erase_lifespan_op::copy:
-                return copy_construct_impl<T, enabled>(dst, src);
-            case type_erase_lifespan_op::move:
-                return move_construct_impl<T, enabled>(dst, const_cast<void*>(src));
-            case type_erase_lifespan_op::destroy:
-                return destroy_impl<T, enabled>(const_cast<void*>(src));
-            case type_erase_lifespan_op::relocate:
+            LIKELY_IF (op == type_erase_lifespan_op::relocate) {
                 return relocate_impl<T, enabled>(dst, const_cast<void*>(src));
-            default:
-                return lifespan_op_error::unsupported;
             }
+            UNLIKELY_IF (op == type_erase_lifespan_op::destroy) {
+                return destroy_impl<T, enabled>(const_cast<void*>(src));
+            }
+            UNLIKELY_IF (op == type_erase_lifespan_op::move) {
+                return move_construct_impl<T, enabled>(dst, const_cast<void*>(src));
+            }
+            UNLIKELY_IF (op == type_erase_lifespan_op::copy) {
+                return copy_construct_impl<T, enabled>(dst, src);
+            }
+            return lifespan_op_error::unsupported;
         }
     };
 

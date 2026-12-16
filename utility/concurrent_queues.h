@@ -211,7 +211,7 @@ public:
     // OR another producer won the _t CAS. Retry or use wait_and_emplace.
     template <typename T_ = T, typename... Args,
         std::enable_if_t<std::is_nothrow_constructible<T_, Args&&...>::value>* = nullptr>
-    bool try_emplace(Args&& ... args) noexcept {
+    FORCE_INLINE bool try_emplace(Args&& ... args) noexcept {
         auto& t_ = _t.get();
 
         size_t t = t_.load(std::memory_order_relaxed), seq = (t / capacity) << 1;
@@ -238,7 +238,7 @@ public:
     }
 #endif
 
-    bool try_emplace(T&& object) noexcept {
+    FORCE_INLINE bool try_emplace(T&& object) noexcept {
         auto& t_ = _t.get();
 
         size_t t = t_.load(std::memory_order_relaxed), seq = (t / capacity) << 1;
@@ -300,7 +300,7 @@ public:
         }
     }
 
-    inplace_t<T> try_pop() noexcept {
+    FORCE_INLINE inplace_t<T> try_pop() noexcept {
         inplace_t<T> res;
 
         slot_t& slot = this->_data[_h & MASK];
