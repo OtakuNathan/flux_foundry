@@ -15,6 +15,7 @@
 #include "flow_runner.h"
 #include "flow_controller_pool.h"
 #include "flow_async_aggregator.h"
+#include "dynamic_group.h"
 #include "flow_node.h"
 #include "flow_contract.h"
 #include "flow_poison.h"

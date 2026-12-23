@@ -121,7 +121,7 @@ add_test(NAME hazard_ptr_contract_noexc COMMAND flux_foundry_hazard_ptr_contract
 set_tests_properties(hazard_ptr_contract_noexc PROPERTIES LABELS "smoke;noexc" TIMEOUT 30)
 
 # Deterministic contract regressions; timeout also catches deadlocks.
-foreach(contract container_members container_failures container_transfer awaitable_lifecycle allocation_failure simple_executor mutable_callable void_recovery end_move ownership_assignment continuation_emplace continuation_storage aggregation_ownership controller_pool)
+foreach(contract container_members container_failures container_transfer awaitable_lifecycle allocation_failure simple_executor mutable_callable void_recovery end_move ownership_assignment continuation_emplace continuation_storage aggregation_ownership dynamic_group controller_pool)
     flux_foundry_add_probe(flux_foundry_${contract}_contract ${contract}_contract.cpp)
     add_test(NAME ${contract}_contract COMMAND flux_foundry_${contract}_contract)
     set_tests_properties(${contract}_contract PROPERTIES LABELS "smoke;contract" TIMEOUT 20)
@@ -133,13 +133,13 @@ target_link_libraries(flux_foundry_header_controller_pool_standalone PRIVATE
 set_target_properties(flux_foundry_header_controller_pool_standalone PROPERTIES
     CXX_STANDARD 14 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
-foreach(contract container_members container_failures container_transfer awaitable_lifecycle allocation_failure simple_executor mutable_callable void_recovery end_move ownership_assignment continuation_emplace continuation_storage aggregation_ownership controller_pool)
+foreach(contract container_members container_failures container_transfer awaitable_lifecycle allocation_failure simple_executor mutable_callable void_recovery end_move ownership_assignment continuation_emplace continuation_storage aggregation_ownership dynamic_group controller_pool)
     flux_foundry_add_noexc_probe(flux_foundry_${contract}_contract_noexc ${contract}_contract.cpp)
     add_test(NAME ${contract}_contract_noexc COMMAND flux_foundry_${contract}_contract_noexc)
     set_tests_properties(${contract}_contract_noexc PROPERTIES LABELS "smoke;contract;noexc" TIMEOUT 20)
 endforeach()
 
-foreach(contract continuation_storage aggregation_ownership controller_pool)
+foreach(contract continuation_storage aggregation_ownership dynamic_group controller_pool)
     foreach(suffix "" "_noexc")
         target_link_libraries(flux_foundry_${contract}_contract${suffix} PRIVATE Threads::Threads)
         set_target_properties(flux_foundry_${contract}_contract${suffix} PROPERTIES

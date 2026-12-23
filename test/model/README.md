@@ -230,3 +230,22 @@ java -cp ../Pal/tla2tools.jar tlc2.TLC -workers 2 \
 The three-sender, capacity-two, two-generation configuration explores 4,749
 distinct states. Negative controls removing the close quiescence guard or
 the admission generation check both violate `Protected`.
+
+## Dynamic groups
+
+Run the following from the repository root with a Jacquard checkout and TLC.
+
+```sh
+python3 test/model/check_dynamic_group.py --jacquard /path/to/jacquard --jar /path/to/tla2tools.jar
+```
+
+The script checks the C++ transition table and the TLA+ module and configuration
+against Jacquard's `dynamic_group.inc` definition before running both TLC models.
+Pass `--update` after editing the definition to regenerate those files. Consumers
+use the checked-in header without a build dependency on Jacquard.
+
+`DynamicGroupSafety` adds the admission and completion guards for all three policies.
+It checks batches of 0–4 inputs and widths 1–4, including cancellation, late receipts,
+at-most-once delivery, and eventual drain under weak fairness with completing children.
+The model abstracts scheduler steps and completions as atomic actions. Run the
+`dynamic_group_contract` tests separately for C++ callback races and lifetime checks.

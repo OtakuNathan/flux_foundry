@@ -191,6 +191,43 @@ int main() {
 }
 ```
 
+### Runtime-sized groups
+
+Use one child blueprint for a runtime-sized vector of inputs. The parent blueprint
+can run multiple batches with different lengths and concurrency limits.
+
+```cpp
+using namespace flux_foundry;
+using E = flow_async_agg_err_t;
+auto child = make_blueprint<int, E>() | transform([](int x) noexcept { return x / 2; }) | end();
+using BP = decltype(child);
+using batch = dynamic_batch<BP>;
+using group = dynamic_when_all_settled<BP>;
+auto parent = make_blueprint<batch, E>() | await<group>() | end();
+batch jobs{make_lite_ptr<BP>(std::move(child)), {2, 4, 6, 8}, 2};
+// Pass std::move(jobs) to the parent runner. The receiver takes group::async_result_type.
+```
+
+- `dynamic_when_all_settled` returns every child receipt in input order.
+  On group success, inspect `r.value()[i].has_value()` before reading the value or error.
+- `dynamic_when_all` stops admission on the first observed failure, requests cancellation
+  of launched children and joins their logical receipts before reporting the failing index.
+  Both all variants succeed with zero inputs.
+- `dynamic_when_any` selects the first success, requests cancellation of the other
+  children and exposes only `r.value().winner()` and `r.value().get()`. It fails if
+  all children fail or the batch is empty. Cancellation cannot undo external effects.
+  Backends may still finish after the parent receives its result.
+
+Width defaults to unlimited. Zero width and an empty blueprint handle fail submission.
+Each logical completion frees a slot in the window. Refills can run on the completing
+thread, so use an explicit executor in the child for affinity. Inline work can run
+serially. Storage is O(input count) for controllers and receipts. Keep the result
+alive while accessing its slots. Child inputs must be non-void and both inputs and
+receipts must support nonthrowing moves. Use the FF aggregation error channel.
+
+See [the contract test](test/dynamic_group_contract.cpp) for a move-only payload
+example and [the model checks](test/model/README.md) for lifecycle verification.
+
 ### `await_when_all` minimal demo (compilable)
 
 ```cpp

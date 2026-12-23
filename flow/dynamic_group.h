@@ -1,0 +1,259 @@
+#ifndef FLUX_FOUNDRY_DYNAMIC_GROUP_H
+#define FLUX_FOUNDRY_DYNAMIC_GROUP_H
+
+#include "flow_async_aggregator.h"
+#include "dynamic_group_graph.h"
+#include "../memory/inplace_t.h"
+#include "../memory/aligned_alloc.h"
+#include <limits>
+#include <vector>
+
+namespace flux_foundry {
+
+    // The job count is input data. A reusable parent node holds no per-run state.
+    template <class BP>
+    struct dynamic_batch {
+        using input_type = typename BP::I_t::value_type;
+        lite_ptr<BP> blueprint;
+        std::vector<input_type> inputs;
+        size_t width = (std::numeric_limits<size_t>::max)();
+    };
+
+    namespace detail {
+        enum class group_policy { all, any, settled };
+        template <class BP, group_policy Policy>
+        class dynamic_group;
+
+        // Never expose unfinished slots to the winner's consumer.
+        template <class BP, group_policy Policy>
+        class group_result {
+            using group = dynamic_group<BP, Policy>;
+            intrusive_awaitable_ptr<group> pin;
+            friend group;
+
+            explicit group_result(group* g) noexcept : pin(g) {}
+
+        public:
+            size_t size() const noexcept {
+                return pin->count;
+            }
+
+            typename BP::O_t& operator[](size_t index) noexcept {
+                assert(index < size());
+                return pin->at(index).result.get();
+            }
+        };
+
+        template <class BP>
+        class group_result<BP, group_policy::any> {
+            using group = dynamic_group<BP, group_policy::any>;
+            intrusive_awaitable_ptr<group> pin;
+            friend group;
+
+            explicit group_result(group* g) noexcept : pin(g) {}
+
+        public:
+            size_t winner() const noexcept {
+                return pin->decision.load(std::memory_order_acquire);
+            }
+
+            typename BP::O_t& get() noexcept {
+                return pin->at(winner()).result.get();
+            }
+        };
+
+        template <class BP, group_policy Policy>
+        class dynamic_group final
+            : public awaitable_base<dynamic_group<BP, Policy>, group_result<BP, Policy>,
+                                    flow_async_agg_err_t> {
+            using error = flow_async_agg_err_t;
+            using input = result_t<dynamic_batch<BP>, error>;
+            using output = typename BP::O_t;
+            using graph = dynamic_group_graph;
+            using phase = graph::phase;
+            using event = graph::event;
+            friend class group_result<BP, Policy>;
+            static_assert(std::is_same<typename output::error_type, error>::value,
+                          "Child errors must use the FF aggregation channel");
+            static_assert(std::is_nothrow_move_constructible<output>::value,
+                          "Publishing a child receipt must not throw");
+            static_assert(std::is_nothrow_move_constructible<typename BP::I_t::value_type>::value,
+                          "Launching a child must not throw");
+
+            struct slot {
+                flow_controller controller;
+                inplace_t<output> result;
+            };
+
+            input request;
+            const size_t count;
+            unsigned char* storage = nullptr;
+
+            slot& at(size_t i) noexcept {
+                return *reinterpret_cast<slot*>(storage + i * sizeof(slot));
+            }
+
+            // One writer per slot. The acquire of completed joins all earlier RMWs;
+            // decision independently publishes the winning slot for early success.
+            std::atomic<size_t> decision, completed{0}, signals{0};
+            std::atomic<bool> cancelled{false};
+            size_t launched = 0;
+            phase state = graph::initial;
+
+            struct receiver {
+                using value_type = output;
+                intrusive_awaitable_ptr<dynamic_group> owner;
+                size_t index;
+
+                void emplace(output&& r) noexcept {
+                    owner->publish(index, std::move(r));
+                }
+            };
+
+            void publish(size_t i, output r) noexcept {
+                bool decisive = Policy == group_policy::any
+                                    ? r.has_value()
+                                    : Policy == group_policy::all && r.has_error();
+                at(i).result.emplace(std::move(r));
+                if (decisive) {
+                    auto expected = count;
+                    decision.compare_exchange_strong(expected, i, std::memory_order_release,
+                                                     std::memory_order_relaxed);
+                }
+                completed.fetch_add(1, std::memory_order_acq_rel);
+                signal();
+            }
+
+            void step(event e) noexcept {
+                state = graph::next(state, e);
+                assert(state != phase::Invalid);
+            }
+
+            void launch(size_t i) noexcept {
+                auto& job = request.value();
+                flow_runner<BP, receiver, flow_controller*> child(
+                    job.blueprint, &at(i).controller,
+                    receiver{intrusive_awaitable_ptr<dynamic_group>(this), i});
+                if (!child(std::move(job.inputs[i]))) {
+                    publish(i, output(error_tag, async_submission_failed_error<error>::make()));
+                }
+            }
+
+            void cancel_children() noexcept {
+                for (size_t i = 0; i < launched; ++i) {
+                    at(i).controller.cancel(true);
+                }
+            }
+
+            // Only the zero-to-one notifier drives admission. Inline child completion,
+            // cancellation and foreign threads just deposit work while it runs.
+            // Closing permanently retains the gate; late receipts only release pins.
+            void signal() noexcept {
+                if (signals.fetch_add(1, std::memory_order_acq_rel) != 0) {
+                    return;
+                }
+                size_t observed = 1;
+                for (;;) {
+                    if (cancelled.load(std::memory_order_acquire)) {
+                        step(event::Cancel);
+                        cancel_children();
+                        return; // awaitable_base owns the parent's cancellation delivery
+                    }
+                    const size_t done = completed.load(std::memory_order_acquire);
+                    const size_t chosen = decision.load(std::memory_order_acquire);
+                    if (state == phase::Running && chosen != count) {
+                        if (Policy == group_policy::any) {
+                            step(event::Win);
+                            cancel_children();
+                            return this->resume(
+                                async_result_type(value_tag, group_result<BP, Policy>(this)));
+                        }
+                        step(event::Fail);
+                        cancel_children();
+                        continue;
+                    }
+                    if (state == phase::Stopping) {
+                        if (done == launched) {
+                            step(event::Drain);
+                            return this->resume(async_result_type(
+                                error_tag, async_any_failed_error<error>::make(chosen)));
+                        }
+                    } else if (done == count) {
+                        step(event::Finish);
+                        if (Policy == group_policy::any) {
+                            return this->resume(async_result_type(
+                                error_tag, async_all_failed_error<error>::make()));
+                        }
+                        return this->resume(
+                            async_result_type(value_tag, group_result<BP, Policy>(this)));
+                    } else if (launched < count && launched - done < request.value().width) {
+                        step(event::Launch);
+                        launch(launched++);
+                        continue;
+                    }
+                    const auto previous = signals.fetch_sub(observed, std::memory_order_acq_rel);
+                    if (previous == observed) {
+                        return;
+                    }
+                    observed = previous - observed;
+                }
+            }
+
+        public:
+            using async_result_type = result_t<group_result<BP, Policy>, error>;
+
+            explicit dynamic_group(input&& in) noexcept
+                : request(std::move(in)),
+                  count(request.has_value() ? request.value().inputs.size() : 0), decision(count) {
+                if (!count || count > (std::numeric_limits<size_t>::max)() / sizeof(slot)) {
+                    return;
+                }
+                storage = static_cast<unsigned char*>(
+                    flux_foundry::aligned_alloc(alignof(slot), count * sizeof(slot)));
+                if (storage) {
+                    for (size_t i = 0; i < count; ++i) {
+                        ::new (storage + i * sizeof(slot)) slot{};
+                    }
+                }
+            }
+
+            ~dynamic_group() noexcept {
+                if (storage) {
+                    for (size_t i = 0; i < count; ++i) {
+                        at(i).~slot();
+                    }
+                    aligned_free(storage);
+                }
+            }
+
+            bool available() const noexcept {
+                return !count || storage;
+            }
+
+            int submit() noexcept {
+                if (request.has_error()) {
+                    this->resume(async_result_type(error_tag, std::move(request).error()));
+                    return 0;
+                }
+                if (!request.value().blueprint || !request.value().width) {
+                    return -1;
+                }
+                signal();
+                return 0;
+            }
+
+            void cancel() noexcept {
+                cancelled.store(true, std::memory_order_release);
+                signal();
+            }
+        };
+    } // namespace detail
+
+    template <class BP>
+    using dynamic_when_all = detail::dynamic_group<BP, detail::group_policy::all>;
+    template <class BP>
+    using dynamic_when_any = detail::dynamic_group<BP, detail::group_policy::any>;
+    template <class BP>
+    using dynamic_when_all_settled = detail::dynamic_group<BP, detail::group_policy::settled>;
+} // namespace flux_foundry
+#endif
