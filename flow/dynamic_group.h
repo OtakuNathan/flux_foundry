@@ -89,6 +89,10 @@ namespace flux_foundry {
             const size_t count;
             unsigned char* storage = nullptr;
 
+            static bool valid_batch(const dynamic_batch<BP>& job) noexcept {
+                return job.blueprint && job.width;
+            }
+
             slot& at(size_t i) noexcept {
                 return *reinterpret_cast<slot*>(storage + i * sizeof(slot));
             }
@@ -135,7 +139,7 @@ namespace flux_foundry {
                     job.blueprint, &at(i).controller,
                     receiver{intrusive_awaitable_ptr<dynamic_group>(this), i});
                 if (!child(std::move(job.inputs[i]))) {
-                    publish(i, output(error_tag, async_submission_failed_error<error>::make()));
+                    publish(i, output(error_tag, runner_impl::submit_error_from_factory<error>(-1, 0)));
                 }
             }
 
@@ -204,7 +208,11 @@ namespace flux_foundry {
 
             explicit dynamic_group(input&& in) noexcept
                 : request(std::move(in)),
-                  count(request.has_value() ? request.value().inputs.size() : 0), decision(count) {
+                  // Invalid batches fail in submit() without allocating any slots.
+                  count(request.has_value() && valid_batch(request.value())
+                            ? request.value().inputs.size()
+                            : 0),
+                  decision(count) {
                 if (!count || count > (std::numeric_limits<size_t>::max)() / sizeof(slot)) {
                     return;
                 }
@@ -235,7 +243,7 @@ namespace flux_foundry {
                     this->resume(async_result_type(error_tag, std::move(request).error()));
                     return 0;
                 }
-                if (!request.value().blueprint || !request.value().width) {
+                if (!valid_batch(request.value())) {
                     return -1;
                 }
                 signal();

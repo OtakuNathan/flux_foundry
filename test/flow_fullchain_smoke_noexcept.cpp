@@ -26,7 +26,7 @@ struct awaitable_creating_error<std::error_code> {
 
 template <>
 struct async_submission_failed_error<std::error_code> {
-    static std::error_code make() noexcept {
+    static std::error_code make(int) noexcept {
         return std::error_code(1004, std::generic_category());
     }
 };

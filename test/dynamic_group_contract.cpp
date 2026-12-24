@@ -129,6 +129,40 @@ namespace {
     using any = dynamic_when_any<BP>;
     using settled = dynamic_when_all_settled<BP>;
 
+    void invalid_batches() {
+        struct rejection {
+            using value_type = all::async_result_type;
+            int* delivered;
+
+            void emplace(value_type&& r) noexcept {
+                CHECK(r.has_error());
+#if FLUX_FOUNDRY_COMPILER_HAS_EXCEPTIONS
+                try {
+                    std::rethrow_exception(r.error());
+                } catch (const flow_error& e) {
+                    CHECK(e.code() == flow_error_code::async_submission_failed);
+                    CHECK(e.submit_code() == -1);
+                }
+#else
+                CHECK(r.error() == lifecycle_test::failure());
+#endif
+                ++*delivered;
+            }
+        };
+
+        auto parent = make_blueprint<batch, E>() | await<all>() | end();
+        auto bp = make_lite_ptr<BP>(make_blueprint<request, E>() | await<leaf>() | end());
+        for (size_t width : {0u, 1u}) {
+            monitor m(3);
+            batch job{width ? lite_ptr<BP>{} : bp, {}, width};
+            job.inputs.resize(m.pending.size(), request{&m, 0, true, true});
+            int delivered = 0;
+            auto runner = make_runner_view(parent, rejection{&delivered});
+            CHECK(runner(std::move(job)));
+            CHECK(delivered == 1 && !m.started);
+        }
+    }
+
     void retained_results() {
         using owned = std::unique_ptr<int>;
         auto leaf_bp = make_blueprint<owned, E>() | transform([](owned p) noexcept {
@@ -179,11 +213,6 @@ namespace {
             monitor m(0);
             start<any>(m, 1);
             CHECK(m.delivered == 1 && m.failed);
-        }
-        {
-            monitor m(3);
-            start<all>(m, 0);
-            CHECK(m.failed && !m.started);
         }
         {
             monitor m(10000);
@@ -299,6 +328,7 @@ namespace {
 
 int main() {
     retained_results();
+    invalid_batches();
     fixed();
     sliding();
     for (unsigned i = 0; i < 24; ++i) {
