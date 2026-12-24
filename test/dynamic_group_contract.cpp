@@ -85,6 +85,13 @@ namespace {
     using BP = decltype(make_blueprint<request, E>() | await<leaf>() | end());
     using batch = dynamic_batch<BP>;
 
+    using fast_all = dynamic_when_all_fast<BP>;
+    using fast_any = dynamic_when_any_fast<BP>;
+    using fast_settled = dynamic_when_all_settled_fast<BP>;
+    static_assert(is_fast_awaitable_v<fast_all> && is_fast_awaitable_v<fast_any> &&
+                      is_fast_awaitable_v<fast_settled>,
+                  "Fast groups must skip controller registration");
+
     template <class Group>
     struct sink {
         using value_type = typename Group::async_result_type;
@@ -94,7 +101,9 @@ namespace {
             CHECK(++m->delivered == 1);
             m->failed = r.has_error();
             if (!m->failed) {
-                read(r.value(), std::is_same<Group, dynamic_when_any<BP>>{});
+                using winner_only = disjunction<std::is_same<Group, dynamic_when_any<BP>>,
+                                                std::is_same<Group, fast_any>>;
+                read(r.value(), winner_only{});
             }
         }
 
@@ -112,6 +121,20 @@ namespace {
         }
     };
 
+    template <class Parent, class Group>
+    auto run(Parent& parent, batch job, sink<Group> out, std::false_type) {
+        auto runner = make_runner_view(parent, out);
+        CHECK(runner(std::move(job)));
+        return runner.get_controller();
+    }
+
+    template <class Parent, class Group>
+    lite_ptr<flow_controller> run(Parent& parent, batch job, sink<Group> out, std::true_type) {
+        auto runner = make_fast_runner_view(parent, out);
+        CHECK(runner(std::move(job)));
+        return {};
+    }
+
     template <class Group>
     auto start(monitor& m, size_t width, size_t failures = 0, bool immediate = false) {
         static auto parent = make_blueprint<batch, E>() | await<Group>() | end();
@@ -120,18 +143,17 @@ namespace {
         for (size_t i = 0; i < m.pending.size(); ++i) {
             job.inputs.push_back({&m, i, i >= failures, immediate});
         }
-        auto runner = make_runner_view(parent, sink<Group>{&m});
-        CHECK(runner(std::move(job)));
-        return runner.get_controller();
+        return run(parent, std::move(job), sink<Group>{&m}, is_fast_awaitable<Group>{});
     }
 
     using all = dynamic_when_all<BP>;
     using any = dynamic_when_any<BP>;
     using settled = dynamic_when_all_settled<BP>;
 
+    template <class Group>
     void invalid_batches() {
         struct rejection {
-            using value_type = all::async_result_type;
+            using value_type = typename Group::async_result_type;
             int* delivered;
 
             void emplace(value_type&& r) noexcept {
@@ -150,7 +172,7 @@ namespace {
             }
         };
 
-        auto parent = make_blueprint<batch, E>() | await<all>() | end();
+        auto parent = make_blueprint<batch, E>() | await<Group>() | end();
         auto bp = make_lite_ptr<BP>(make_blueprint<request, E>() | await<leaf>() | end());
         for (size_t width : {0u, 1u}) {
             monitor m(3);
@@ -163,6 +185,7 @@ namespace {
         }
     }
 
+    template <template <class> class Settled>
     void retained_results() {
         using owned = std::unique_ptr<int>;
         auto leaf_bp = make_blueprint<owned, E>() | transform([](owned p) noexcept {
@@ -170,14 +193,14 @@ namespace {
                        }) |
                        end();
         using child = decltype(leaf_bp);
-        using group = dynamic_when_all_settled<child>;
-        using reply = group::async_result_type;
+        using group = Settled<child>;
+        using reply = typename group::async_result_type;
 
         struct store {
             using value_type = reply;
             inplace_t<reply>* destination;
 
-            void emplace(reply&& r) noexcept {
+            void emplace(value_type&& r) noexcept {
                 destination->emplace(std::move(r));
             }
         };
@@ -267,6 +290,39 @@ namespace {
         }
     }
 
+    void fast_groups() {
+        {
+            monitor m(8);
+            start<fast_all>(m, 3, 1);
+            m.complete(0);
+            CHECK(!m.delivered && m.started == 3 && m.cancelled == 0);
+            m.complete(1);
+            CHECK(!m.delivered && m.started == 3);
+            m.complete(2);
+            CHECK(m.delivered == 1 && m.failed && m.started == 3 && m.alive == 0);
+        }
+        {
+            monitor m(6);
+            start<fast_any>(m, 3, 1);
+            m.complete(0);
+            m.complete(3);
+            CHECK(m.winner == 3 && m.cancelled == 0 && m.started == 4);
+            m.complete(1);
+            m.complete(2);
+            CHECK(m.alive == 0 && m.delivered == 1 && m.started == 4);
+        }
+        {
+            monitor m(10000);
+            start<fast_settled>(m, 1, 1, true);
+            CHECK(m.values.size() == 10000 && m.values.front() == -1 && m.values.back() == 9999);
+        }
+        {
+            monitor m(5);
+            start<fast_any>(m, 2, 5, true);
+            CHECK(m.failed && m.started == 5 && m.delivered == 1);
+        }
+    }
+
     template <class Group>
     void race(bool cancel_parent, size_t failures) {
         monitor m(4);
@@ -291,21 +347,22 @@ namespace {
         }
         CHECK(m.delivered == 1 && m.alive == 0);
         if (!cancel_parent) {
-            if (std::is_same<Group, any>::value) {
+            if (std::is_same<Group, any>::value || std::is_same<Group, fast_any>::value) {
                 CHECK(!m.failed && m.winner >= int(failures));
             }
-            if (std::is_same<Group, all>::value) {
+            if (std::is_same<Group, all>::value || std::is_same<Group, fast_all>::value) {
                 CHECK(m.failed == (failures > 0));
             }
-            if (std::is_same<Group, settled>::value) {
+            if (std::is_same<Group, settled>::value || std::is_same<Group, fast_settled>::value) {
                 CHECK(!m.failed && m.values.size() == 4);
             }
         }
     }
 
+    template <class Group>
     void sliding() {
         monitor m(128);
-        start<settled>(m, 4, 17);
+        start<Group>(m, 4, 17);
         for (size_t i = 0; i < m.pending.size(); i += 4) {
             CHECK(m.started == i + 4);
             std::thread first([&] {
@@ -327,11 +384,18 @@ namespace {
 } // namespace
 
 int main() {
-    retained_results();
-    invalid_batches();
+    retained_results<dynamic_when_all_settled>();
+    retained_results<dynamic_when_all_settled_fast>();
+    invalid_batches<all>();
+    invalid_batches<fast_all>();
     fixed();
-    sliding();
+    fast_groups();
+    sliding<settled>();
+    sliding<fast_settled>();
     for (unsigned i = 0; i < 24; ++i) {
+        race<fast_all>(false, i % 2);
+        race<fast_any>(false, i % 4);
+        race<fast_settled>(false, i % 4);
         race<all>(i % 3 == 0, i % 2);
         race<any>(i % 3 == 0, i % 4);
         race<settled>(i % 3 == 0, i % 4);

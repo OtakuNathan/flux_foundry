@@ -21,13 +21,13 @@ namespace flux_foundry {
 
     namespace detail {
         enum class group_policy { all, any, settled };
-        template <class BP, group_policy Policy>
+        template <class BP, group_policy Policy, bool Fast = false>
         class dynamic_group;
 
         // Never expose unfinished slots to the winner's consumer.
-        template <class BP, group_policy Policy>
+        template <class BP, group_policy Policy, bool Fast>
         class group_result {
-            using group = dynamic_group<BP, Policy>;
+            using group = dynamic_group<BP, Policy, Fast>;
             intrusive_awaitable_ptr<group> pin;
             friend group;
 
@@ -44,9 +44,9 @@ namespace flux_foundry {
             }
         };
 
-        template <class BP>
-        class group_result<BP, group_policy::any> {
-            using group = dynamic_group<BP, group_policy::any>;
+        template <class BP, bool Fast>
+        class group_result<BP, group_policy::any, Fast> {
+            using group = dynamic_group<BP, group_policy::any, Fast>;
             intrusive_awaitable_ptr<group> pin;
             friend group;
 
@@ -62,17 +62,22 @@ namespace flux_foundry {
             }
         };
 
-        template <class BP, group_policy Policy>
-        class dynamic_group final
-            : public awaitable_base<dynamic_group<BP, Policy>, group_result<BP, Policy>,
-                                    flow_async_agg_err_t> {
+        template <class Group, class Result, bool Fast>
+        using group_base =
+            std::conditional_t<Fast, fast_awaitable_base<Group, Result, flow_async_agg_err_t>,
+                               awaitable_base<Group, Result, flow_async_agg_err_t>>;
+
+        template <class BP, group_policy Policy, bool Fast>
+        class dynamic_group final : public group_base<dynamic_group<BP, Policy, Fast>,
+                                                      group_result<BP, Policy, Fast>, Fast> {
             using error = flow_async_agg_err_t;
             using input = result_t<dynamic_batch<BP>, error>;
             using output = typename BP::O_t;
+            using result_view = group_result<BP, Policy, Fast>;
             using graph = dynamic_group_graph;
             using phase = graph::phase;
             using event = graph::event;
-            friend class group_result<BP, Policy>;
+            friend class group_result<BP, Policy, Fast>;
             static_assert(std::is_same<typename output::error_type, error>::value,
                           "Child errors must use the FF aggregation channel");
             static_assert(std::is_nothrow_move_constructible<output>::value,
@@ -80,10 +85,17 @@ namespace flux_foundry {
             static_assert(std::is_nothrow_move_constructible<typename BP::I_t::value_type>::value,
                           "Launching a child must not throw");
 
-            struct slot {
+            struct fast_slot {
+                inplace_t<output> result;
+            };
+
+            struct normal_slot {
                 flow_controller controller;
                 inplace_t<output> result;
             };
+
+            using slot = std::conditional_t<Fast, fast_slot, normal_slot>;
+            using fast_tag = std::integral_constant<bool, Fast>;
 
             input request;
             const size_t count;
@@ -133,17 +145,29 @@ namespace flux_foundry {
                 assert(state != phase::Invalid);
             }
 
+            auto make_child(receiver r, std::false_type) noexcept {
+                return flow_runner<BP, receiver, flow_controller*>(
+                    request.value().blueprint, &at(r.index).controller, std::move(r));
+            }
+
+            auto make_child(receiver r, std::true_type) noexcept {
+                // Every continuation holds the receiver pin, which owns the batch blueprint.
+                return make_fast_runner_view(*request.value().blueprint, std::move(r));
+            }
+
             void launch(size_t i) noexcept {
-                auto& job = request.value();
-                flow_runner<BP, receiver, flow_controller*> child(
-                    job.blueprint, &at(i).controller,
-                    receiver{intrusive_awaitable_ptr<dynamic_group>(this), i});
-                if (!child(std::move(job.inputs[i]))) {
-                    publish(i, output(error_tag, runner_impl::submit_error_from_factory<error>(-1, 0)));
+                auto child = make_child(receiver{intrusive_awaitable_ptr<dynamic_group>(this), i},
+                                        fast_tag{});
+                if (!child(std::move(request.value().inputs[i]))) {
+                    publish(
+                        i, output(error_tag, runner_impl::submit_error_from_factory<error>(-1, 0)));
                 }
             }
 
-            void cancel_children() noexcept {
+            // Fast children finish independently and keep their own group pins.
+            void cancel_children(std::true_type) noexcept {}
+
+            void cancel_children(std::false_type) noexcept {
                 for (size_t i = 0; i < launched; ++i) {
                     at(i).controller.cancel(true);
                 }
@@ -158,9 +182,9 @@ namespace flux_foundry {
                 }
                 size_t observed = 1;
                 for (;;) {
-                    if (cancelled.load(std::memory_order_acquire)) {
+                    if (!Fast && cancelled.load(std::memory_order_acquire)) {
                         step(event::Cancel);
-                        cancel_children();
+                        cancel_children(fast_tag{});
                         return; // awaitable_base owns the parent's cancellation delivery
                     }
                     const size_t done = completed.load(std::memory_order_acquire);
@@ -168,12 +192,11 @@ namespace flux_foundry {
                     if (state == phase::Running && chosen != count) {
                         if (Policy == group_policy::any) {
                             step(event::Win);
-                            cancel_children();
-                            return this->resume(
-                                async_result_type(value_tag, group_result<BP, Policy>(this)));
+                            cancel_children(fast_tag{});
+                            return this->resume(async_result_type(value_tag, result_view(this)));
                         }
                         step(event::Fail);
-                        cancel_children();
+                        cancel_children(fast_tag{});
                         continue;
                     }
                     if (state == phase::Stopping) {
@@ -188,8 +211,7 @@ namespace flux_foundry {
                             return this->resume(async_result_type(
                                 error_tag, async_all_failed_error<error>::make()));
                         }
-                        return this->resume(
-                            async_result_type(value_tag, group_result<BP, Policy>(this)));
+                        return this->resume(async_result_type(value_tag, result_view(this)));
                     } else if (launched < count && launched - done < request.value().width) {
                         step(event::Launch);
                         launch(launched++);
@@ -204,7 +226,7 @@ namespace flux_foundry {
             }
 
         public:
-            using async_result_type = result_t<group_result<BP, Policy>, error>;
+            using async_result_type = result_t<result_view, error>;
 
             explicit dynamic_group(input&& in) noexcept
                 : request(std::move(in)),
@@ -250,6 +272,7 @@ namespace flux_foundry {
                 return 0;
             }
 
+            template <bool F = Fast, std::enable_if_t<!F && !Fast, int> = 0>
             void cancel() noexcept {
                 cancelled.store(true, std::memory_order_release);
                 signal();
@@ -263,5 +286,13 @@ namespace flux_foundry {
     using dynamic_when_any = detail::dynamic_group<BP, detail::group_policy::any>;
     template <class BP>
     using dynamic_when_all_settled = detail::dynamic_group<BP, detail::group_policy::settled>;
+
+    template <class BP>
+    using dynamic_when_all_fast = detail::dynamic_group<BP, detail::group_policy::all, true>;
+    template <class BP>
+    using dynamic_when_any_fast = detail::dynamic_group<BP, detail::group_policy::any, true>;
+    template <class BP>
+    using dynamic_when_all_settled_fast =
+        detail::dynamic_group<BP, detail::group_policy::settled, true>;
 } // namespace flux_foundry
 #endif

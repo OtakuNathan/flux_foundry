@@ -225,6 +225,18 @@ serially. Storage is O(input count) for controllers and receipts. Keep the resul
 alive while accessing its slots. Child inputs must be non-void and both inputs and
 receipts must support nonthrowing moves. Use the FF aggregation error channel.
 
+For batches that do not need cancellation, use `dynamic_when_all_fast<BP>`,
+`dynamic_when_any_fast<BP>` or `dynamic_when_all_settled_fast<BP>` in the same
+`await<group>()` node. The batch, width and result interfaces stay the same.
+Fast groups run children with fast runners and store no per-child controller.
+They do not register a cancellation handler, even with a normal parent runner.
+
+- Fast all stops launching on the first observed failure and waits for every
+  started child to finish before reporting the failing index.
+- Fast any returns the first success. Already started children continue running.
+  Keep external resources they use alive until those children finish.
+- Fast settled collects every receipt in input order.
+
 See [the contract test](test/dynamic_group_contract.cpp) for a move-only payload
 example and [the model checks](test/model/README.md) for lifecycle verification.
 
